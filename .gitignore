@@ -1,0 +1,36 @@
+# Reference decompilation & archives (never commit)
+Decompiled/
+nfcc-ui-only.zip
+
+# Local machine & signing secrets
+local.properties
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+.env
+.env.*
+
+# Firebase production config (use app/google-services.example.json as template)
+google-services.json
+app/google-services.json
+
+# Cloudflare Worker local secrets & build artifacts
+ai-proxy/.dev.vars
+ai-proxy/.wrangler/
+ai-proxy/node_modules/
+redeem-codes.*
+ai-proxy/redeem-codes.*
+
+# Gradle / Kotlin / Rust / CMake build caches & local agent config
+.gradle/
+.kotlin/
+.idea/
+**/build/
+**/.cxx/
+app/src/main/rust/target/
+graphify-out/
+GEMINI.md
+*.log

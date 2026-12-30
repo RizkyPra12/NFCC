@@ -1,0 +1,26 @@
+name = "nfcc-ai-proxy"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+FIREBASE_PROJECT_ID = "heimdall-nf"
+DATABYTE_BASE_URL = "https://ai.databyte.co.id/v1"
+S3_ENDPOINT = "https://s3.ap-southeast-2.idrivee2.com"
+S3_REGION = "ap-southeast-2"
+S3_MEDIA_BUCKET = "media-up"
+S3_REPORTS_BUCKET = "reports"
+
+# Set server-side secrets via Wrangler (never commit them):
+#   npx wrangler secret put DATABYTE_API_KEY
+#   npx wrangler secret put GIPHY_API_KEY
+#   npx wrangler secret put REDEEM_SECRET
+#   npx wrangler secret put S3_ACCESS_KEY_ID
+#   npx wrangler secret put S3_SECRET_ACCESS_KEY
+
+# Optional: Bind a Workers KV namespace to enable per-UID daily/monthly micro-USD
+# quota enforcement and per-minute rate limiting.
+#   npx wrangler kv namespace create QUOTA_KV
+# Then uncomment and paste the returned namespace ID:
+# [[kv_namespaces]]
+# binding = "QUOTA_KV"
+# id = "<your-kv-namespace-id>"
