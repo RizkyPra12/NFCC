@@ -22,3 +22,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "NFCC"
 include(":app")
+include(":shared", ":desktopApp", ":webApp")
