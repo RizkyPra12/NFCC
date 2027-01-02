@@ -19,6 +19,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import javax.net.ssl.HttpsURLConnection
+import kotlin.math.roundToInt
 
 /**
  * Shared memory + disk image & animated GIF loader with TLS defaults, timeouts,
@@ -176,8 +177,8 @@ object MediaImageLoader {
                 if (maxDim > 0 && largest > maxDim) {
                     val ratio = maxDim.toFloat() / largest.toFloat()
                     decoder.setTargetSize(
-                        (w * ratio).toInt().coerceAtLeast(1),
-                        (h * ratio).toInt().coerceAtLeast(1)
+                        (w * ratio).roundToInt().coerceAtLeast(1),
+                        (h * ratio).roundToInt().coerceAtLeast(1)
                     )
                 }
             }
@@ -187,8 +188,20 @@ object MediaImageLoader {
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         val opts = BitmapFactory.Options().apply {
             inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+            inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        BitmapFactory.decodeFile(file.absolutePath, opts)
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
+        val largest = maxOf(decoded.width, decoded.height)
+        if (maxDim > 0 && largest > maxDim) {
+            val ratio = maxDim.toFloat() / largest.toFloat()
+            val targetW = (decoded.width * ratio).roundToInt().coerceAtLeast(1)
+            val targetH = (decoded.height * ratio).roundToInt().coerceAtLeast(1)
+            val scaled = MediaCompressor.scaleBitmapBilinear(decoded, targetW, targetH)
+            if (scaled !== decoded && !decoded.isRecycled) decoded.recycle()
+            scaled
+        } else {
+            decoded
+        }
     }.onFailure {
         Log.w(TAG, "Bitmap decode failed for ${file.name}: ${it.message}")
     }.getOrNull()

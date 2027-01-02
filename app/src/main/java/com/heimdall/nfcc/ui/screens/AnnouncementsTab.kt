@@ -104,7 +104,9 @@ import com.google.firebase.database.ValueEventListener
 import com.heimdall.nfcc.core.AppMemoryCache
 import com.heimdall.nfcc.core.ChatDiskCache
 import com.heimdall.nfcc.core.FirebaseRepository
+import com.heimdall.nfcc.core.UserDirectoryCache
 import com.heimdall.nfcc.model.Announcement
+import com.heimdall.nfcc.ui.screens.chats.NetworkAvatarImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -496,7 +498,13 @@ private fun AnnouncementCard(
     dateLabel: String,
     onOpenReader: () -> Unit
 ) {
-    val authorName = announcement.author.ifBlank { "Rizky" }
+    val userProfiles by UserDirectoryCache.profilesByUid.collectAsState()
+    val authorProfile = announcement.authorUid.takeIf { it.isNotBlank() }?.let { userProfiles[it] }
+    val authorName = authorProfile?.username?.takeIf { it.isNotBlank() }
+        ?: announcement.author.ifBlank { "Rizky" }
+    val authorAvatarUrl = authorProfile?.let { p ->
+        p.avatarThumbUrl?.takeIf { it.isNotBlank() } ?: p.avatarUrl?.takeIf { it.isNotBlank() }
+    }
     val tag = announcement.tag.trim()
 
     Card(
@@ -577,7 +585,7 @@ private fun AnnouncementCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                AuthorAvatarCircle(name = authorName, size = 28.dp)
+                AuthorAvatarCircle(name = authorName, size = 28.dp, avatarUrl = authorAvatarUrl)
                 Text(
                     text = authorName,
                     style = MaterialTheme.typography.labelMedium,
@@ -599,7 +607,13 @@ private fun ArticleReaderBottomSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val authorName = announcement.author.ifBlank { "Rizky" }
+    val userProfiles by UserDirectoryCache.profilesByUid.collectAsState()
+    val authorProfile = announcement.authorUid.takeIf { it.isNotBlank() }?.let { userProfiles[it] }
+    val authorName = authorProfile?.username?.takeIf { it.isNotBlank() }
+        ?: announcement.author.ifBlank { "Rizky" }
+    val authorAvatarUrl = authorProfile?.let { p ->
+        p.avatarThumbUrl?.takeIf { it.isNotBlank() } ?: p.avatarUrl?.takeIf { it.isNotBlank() }
+    }
     val tag = announcement.tag.trim()
 
     ModalBottomSheet(
@@ -659,7 +673,7 @@ private fun ArticleReaderBottomSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        AuthorAvatarCircle(name = authorName, size = 34.dp)
+                        AuthorAvatarCircle(name = authorName, size = 34.dp, avatarUrl = authorAvatarUrl)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = authorName,
@@ -1412,6 +1426,10 @@ private fun ModerationReportCard(
                 )
             }
 
+            val userProfiles by UserDirectoryCache.profilesByUid.collectAsState()
+            val liveReportedName = report.reportedUid.takeIf { it.isNotBlank() }
+                ?.let { userProfiles[it]?.username?.takeIf { u -> u.isNotBlank() } }
+                ?: report.reportedUsername
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1420,8 +1438,8 @@ private fun ModerationReportCard(
                 Text(
                     text = buildString {
                         append("Tiket #${report.reportId.take(8)}")
-                        if (report.reportedUsername.isNotBlank()) {
-                            append(" · @${report.reportedUsername.removePrefix("@")}")
+                        if (liveReportedName.isNotBlank()) {
+                            append(" · @${liveReportedName.removePrefix("@")}")
                         } else if (report.reportedUid.isNotBlank()) {
                             append(" · ${report.reportedUid.take(8)}")
                         }
@@ -1761,7 +1779,7 @@ private fun stripMarkdownSyntax(raw: String): String =
         .replace("`", "")
 
 @Composable
-private fun AuthorAvatarCircle(name: String, size: Dp) {
+private fun AuthorAvatarCircle(name: String, size: Dp, avatarUrl: String? = null) {
     val initial = name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "N"
     Box(
         modifier = Modifier
@@ -1776,6 +1794,15 @@ private fun AuthorAvatarCircle(name: String, size: Dp) {
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onPrimaryContainer
         )
+        if (!avatarUrl.isNullOrBlank()) {
+            NetworkAvatarImage(
+                url = avatarUrl,
+                contentDescription = name,
+                modifier = Modifier
+                    .size(size)
+                    .clip(CircleShape)
+            )
+        }
     }
 }
 

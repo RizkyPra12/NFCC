@@ -121,6 +121,7 @@ import com.google.firebase.database.ValueEventListener
 import com.heimdall.nfcc.core.AppMemoryCache
 import com.heimdall.nfcc.core.FirebaseRepository
 import com.heimdall.nfcc.core.SanctionsManager
+import com.heimdall.nfcc.core.UserDirectoryCache
 import com.heimdall.nfcc.model.Chat
 import com.heimdall.nfcc.model.SuperGroup
 import com.heimdall.nfcc.model.SuperGroupCategory
@@ -131,6 +132,7 @@ import com.heimdall.nfcc.model.SuperGroupRole
 import com.heimdall.nfcc.model.SuperGroupRule
 import com.heimdall.nfcc.ui.screens.chats.ChatThreadScreen
 import com.heimdall.nfcc.ui.screens.chats.DirectoryUser
+import com.heimdall.nfcc.ui.screens.chats.NetworkAvatarImage
 import com.heimdall.nfcc.ui.screens.chats.copyTextToClipboard
 import com.heimdall.nfcc.ui.screens.chats.generateInviteCode4
 import com.heimdall.nfcc.ui.screens.chats.parseDirectoryUsers
@@ -1887,11 +1889,13 @@ private fun SuperGroupWorkspaceScreen(
     var roleTargetMember by remember { mutableStateOf<SuperGroupMember?>(null) }
     var moderationTargetMember by remember { mutableStateOf<SuperGroupMember?>(null) }
 
-    val membersList = remember(data.members, data.memberUsernames, data.memberRoles, sg.ownerUid) {
+    val userProfiles by UserDirectoryCache.profilesByUid.collectAsState()
+    val membersList = remember(data.members, data.memberUsernames, data.memberRoles, sg.ownerUid, userProfiles) {
         data.members.keys.map { mUid ->
             SuperGroupMember(
                 uid = mUid,
-                username = data.memberUsernames[mUid].orEmpty().ifBlank { mUid.take(8) },
+                username = userProfiles[mUid]?.username?.takeIf { it.isNotBlank() }
+                    ?: data.memberUsernames[mUid].orEmpty().ifBlank { mUid.take(8) },
                 roleIds = data.memberRoles[mUid].orEmpty()
             )
         }.sortedWith(
@@ -2146,6 +2150,11 @@ private fun SuperGroupWorkspaceScreen(
                                 else -> "Anggota"
                             }
 
+                            val memberAvatarUrl = userProfiles[member.uid]?.let { p ->
+                                p.avatarThumbUrl?.takeIf { it.isNotBlank() }
+                                    ?: p.avatarUrl?.takeIf { it.isNotBlank() }
+                            }
+
                             SegmentedListItem(
                                 onClick = {
                                     if (canManageRoles && canActOnTarget) {
@@ -2168,6 +2177,15 @@ private fun SuperGroupWorkspaceScreen(
                                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                                             fontWeight = FontWeight.SemiBold
                                         )
+                                        if (!memberAvatarUrl.isNullOrBlank()) {
+                                            NetworkAvatarImage(
+                                                url = memberAvatarUrl,
+                                                contentDescription = member.username,
+                                                modifier = Modifier
+                                                    .size(38.dp)
+                                                    .clip(CircleShape)
+                                            )
+                                        }
                                     }
                                 },
                                 supportingContent = { Text(roleSummary) },
@@ -2441,10 +2459,41 @@ private fun SuperGroupWorkspaceScreen(
                                 } else {
                                     Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
                                         data.joinRequests.forEachIndexed { index, req ->
+                                            val reqProfile = userProfiles[req.uid]
+                                            val reqUsername = reqProfile?.username?.takeIf { it.isNotBlank() } ?: req.username
+                                            val reqAvatarUrl = reqProfile?.let { p ->
+                                                p.avatarThumbUrl?.takeIf { it.isNotBlank() }
+                                                    ?: p.avatarUrl?.takeIf { it.isNotBlank() }
+                                            }
                                             SegmentedListItem(
                                                 onClick = {},
                                                 shapes = ListItemDefaults.segmentedShapes(index, data.joinRequests.size),
                                                 colors = segColors,
+                                                leadingContent = {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(36.dp)
+                                                            .clip(CircleShape)
+                                                            .background(MaterialTheme.colorScheme.secondaryContainer),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(
+                                                            text = singleInitialFor(reqUsername),
+                                                            style = MaterialTheme.typography.titleSmall,
+                                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        )
+                                                        if (!reqAvatarUrl.isNullOrBlank()) {
+                                                            NetworkAvatarImage(
+                                                                url = reqAvatarUrl,
+                                                                contentDescription = reqUsername,
+                                                                modifier = Modifier
+                                                                    .size(36.dp)
+                                                                    .clip(CircleShape)
+                                                            )
+                                                        }
+                                                    }
+                                                },
                                                 supportingContent = if (req.note.isNotBlank()) {
                                                     { Text(req.note) }
                                                 } else null,
@@ -2454,7 +2503,7 @@ private fun SuperGroupWorkspaceScreen(
                                                             onClick = {
                                                                 val updates = hashMapOf<String, Any?>(
                                                                     "superGroups/${sg.id}/members/${req.uid}" to true,
-                                                                    "superGroups/${sg.id}/memberUsernames/${req.uid}" to req.username,
+                                                                    "superGroups/${sg.id}/memberUsernames/${req.uid}" to reqUsername,
                                                                     "superGroups/${sg.id}/memberCount" to (data.members.size + 1),
                                                                     "superGroups/${sg.id}/joinRequests/${req.uid}" to null,
                                                                     "userSuperGroups/${req.uid}/${sg.id}" to true
@@ -2488,7 +2537,7 @@ private fun SuperGroupWorkspaceScreen(
                                                 },
                                                 content = {
                                                     Text(
-                                                        text = "@${req.username}",
+                                                        text = "@$reqUsername",
                                                         fontWeight = FontWeight.SemiBold
                                                     )
                                                 }

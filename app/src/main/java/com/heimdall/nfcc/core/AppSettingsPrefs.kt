@@ -21,6 +21,7 @@ object AppSettingsPrefs {
     const val KEY_THEME_MODE = "key_theme_mode"
     const val KEY_FONT_SCALE = "key_font_scale"
     const val KEY_METERED_OVERRIDE = "key_metered_override"
+    const val KEY_UPDATE_CHANNEL = "update_channel"
     const val KEY_MY_REPORT_TICKETS = "key_my_report_tickets"
     const val KEY_BLOCKED_UIDS_SET = "key_blocked_uids_set"
 
@@ -69,6 +70,19 @@ object AppSettingsPrefs {
     fun getMeteredOverride(context: Context): String =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_METERED_OVERRIDE, "auto") ?: "auto"
+
+    fun getUpdateChannel(context: Context): OtaUpdateManager.UpdateChannel {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_UPDATE_CHANNEL, OtaUpdateManager.UpdateChannel.STABLE.key)
+        return OtaUpdateManager.UpdateChannel.fromKey(raw)
+    }
+
+    fun setUpdateChannel(context: Context, channel: OtaUpdateManager.UpdateChannel) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_UPDATE_CHANNEL, channel.key)
+            .apply()
+    }
 
     fun isDataSaverActive(context: Context): Boolean = when (getMeteredOverride(context)) {
         "enabled" -> true

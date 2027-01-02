@@ -5,8 +5,25 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
+#include <memory>
+#include <new>
+#include <utility>
 
 namespace {
+
+constexpr size_t kMaxIntermediateBytes = 64u * 1024u * 1024u;
+
+inline bool isValidBitmapInfo(const AndroidBitmapInfo& info) {
+    if (info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
+        info.width == 0 || info.height == 0 ||
+        info.width > static_cast<uint32_t>(std::numeric_limits<int>::max()) ||
+        info.height > static_cast<uint32_t>(std::numeric_limits<int>::max()) ||
+        info.stride > static_cast<uint32_t>(std::numeric_limits<int>::max())) {
+        return false;
+    }
+    return static_cast<uint64_t>(info.stride) >= static_cast<uint64_t>(info.width) * 4u;
+}
 
 inline uint8_t clampByte(float v) {
     return static_cast<uint8_t>(std::max(0.0f, std::min(255.0f, v + 0.5f)));
@@ -25,7 +42,7 @@ void resizeRgbaArea(
         const int yStart = std::max(0, static_cast<int>(std::floor(srcY0)));
         const int yEnd = std::min(srcH, static_cast<int>(std::ceil(srcY1)));
 
-        uint8_t* dstRow = dst + y * dstStride;
+        uint8_t* dstRow = dst + static_cast<size_t>(y) * static_cast<size_t>(dstStride);
         for (int x = 0; x < dstW; ++x) {
             const float srcX0 = x * scaleX;
             const float srcX1 = (x + 1) * scaleX;
@@ -37,7 +54,7 @@ void resizeRgbaArea(
                 const float wy = std::min(srcY1, static_cast<float>(sy + 1)) -
                                  std::max(srcY0, static_cast<float>(sy));
                 if (wy <= 0.0f) continue;
-                const uint8_t* srcRow = src + sy * srcStride;
+                const uint8_t* srcRow = src + static_cast<size_t>(sy) * static_cast<size_t>(srcStride);
                 for (int sx = xStart; sx < xEnd; ++sx) {
                     const float wx = std::min(srcX1, static_cast<float>(sx + 1)) -
                                      std::max(srcX0, static_cast<float>(sx));
@@ -80,9 +97,9 @@ void resizeRgbaBilinear(
         const float fy = gy - y0;
         const float iy = 1.0f - fy;
 
-        const uint8_t* row0 = src + y0 * srcStride;
-        const uint8_t* row1 = src + y1 * srcStride;
-        uint8_t* dstRow = dst + y * dstStride;
+        const uint8_t* row0 = src + static_cast<size_t>(y0) * static_cast<size_t>(srcStride);
+        const uint8_t* row1 = src + static_cast<size_t>(y1) * static_cast<size_t>(srcStride);
+        uint8_t* dstRow = dst + static_cast<size_t>(y) * static_cast<size_t>(dstStride);
 
         for (int x = 0; x < dstW; ++x) {
             const float gx = std::max(0.0f, std::min(static_cast<float>(srcW - 1), (x + 0.5f) * scaleX - 0.5f));
@@ -106,6 +123,58 @@ void resizeRgbaBilinear(
     }
 }
 
+// Iteratively halve with exact area averaging until within 2x of target, then finish with bilinear.
+void resizeRgbaHighQuality(
+    const uint8_t* src, int srcW, int srcH, int srcStride,
+    uint8_t* dst, int dstW, int dstH, int dstStride
+) {
+    if (srcW == dstW && srcH == dstH) {
+        const size_t rowBytes = static_cast<size_t>(dstW) * 4u;
+        for (int y = 0; y < dstH; ++y) {
+            std::memcpy(dst + static_cast<size_t>(y) * static_cast<size_t>(dstStride),
+                        src + static_cast<size_t>(y) * static_cast<size_t>(srcStride),
+                        rowBytes);
+        }
+        return;
+    }
+
+    const uint8_t* curPtr = src;
+    int curW = srcW;
+    int curH = srcH;
+    int curStride = srcStride;
+    std::unique_ptr<uint8_t[]> curBuf;
+
+    while (curW > dstW * 2 || curH > dstH * 2) {
+        const int nextW = (curW > dstW * 2) ? std::max(dstW, curW / 2) : curW;
+        const int nextH = (curH > dstH * 2) ? std::max(dstH, curH / 2) : curH;
+        const uint64_t nextRowBytes = static_cast<uint64_t>(nextW) * 4u;
+        const uint64_t nextTotalBytes = nextRowBytes * static_cast<uint64_t>(nextH);
+        if (nextTotalBytes == 0 ||
+            nextTotalBytes > kMaxIntermediateBytes ||
+            nextRowBytes > static_cast<uint64_t>(std::numeric_limits<int>::max())) {
+            break;
+        }
+
+        std::unique_ptr<uint8_t[]> nextBuf(new (std::nothrow) uint8_t[static_cast<size_t>(nextTotalBytes)]);
+        if (!nextBuf) break;
+
+        const int nextStride = static_cast<int>(nextRowBytes);
+        resizeRgbaArea(curPtr, curW, curH, curStride, nextBuf.get(), nextW, nextH, nextStride);
+        curBuf = std::move(nextBuf);
+        curPtr = curBuf.get();
+        curW = nextW;
+        curH = nextH;
+        curStride = nextStride;
+    }
+
+    if (curW > dstW * 2 && curH > dstH * 2) {
+        // Fallback when intermediate buffer cap/OOM prevented full halving.
+        resizeRgbaArea(curPtr, curW, curH, curStride, dst, dstW, dstH, dstStride);
+    } else {
+        resizeRgbaBilinear(curPtr, curW, curH, curStride, dst, dstW, dstH, dstStride);
+    }
+}
+
 } // namespace
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -116,10 +185,7 @@ Java_com_heimdall_nfcc_core_NativeMediaBridge_nativeResizeRgbaBitmap(
     AndroidBitmapInfo srcInfo{}, dstInfo{};
     if (AndroidBitmap_getInfo(env, srcBitmap, &srcInfo) != ANDROID_BITMAP_RESULT_SUCCESS ||
         AndroidBitmap_getInfo(env, dstBitmap, &dstInfo) != ANDROID_BITMAP_RESULT_SUCCESS) return JNI_FALSE;
-    if (srcInfo.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
-        dstInfo.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
-        srcInfo.width == 0 || srcInfo.height == 0 ||
-        dstInfo.width == 0 || dstInfo.height == 0) return JNI_FALSE;
+    if (!isValidBitmapInfo(srcInfo) || !isValidBitmapInfo(dstInfo)) return JNI_FALSE;
 
     void* srcPixels = nullptr;
     void* dstPixels = nullptr;
@@ -129,22 +195,16 @@ Java_com_heimdall_nfcc_core_NativeMediaBridge_nativeResizeRgbaBitmap(
         return JNI_FALSE;
     }
 
-    const int srcW = static_cast<int>(srcInfo.width), srcH = static_cast<int>(srcInfo.height);
-    const int dstW = static_cast<int>(dstInfo.width), dstH = static_cast<int>(dstInfo.height);
-    const int srcStride = static_cast<int>(srcInfo.stride), dstStride = static_cast<int>(dstInfo.stride);
-    if (srcW == dstW && srcH == dstH) {
-        const size_t rowBytes = static_cast<size_t>(dstW) * 4;
-        for (int y = 0; y < dstH; ++y) {
-            std::memcpy(static_cast<uint8_t*>(dstPixels) + y * dstStride,
-                        static_cast<const uint8_t*>(srcPixels) + y * srcStride, rowBytes);
-        }
-    } else if (srcW > dstW && srcH > dstH) {
-        resizeRgbaArea(static_cast<const uint8_t*>(srcPixels), srcW, srcH, srcStride,
-                       static_cast<uint8_t*>(dstPixels), dstW, dstH, dstStride);
-    } else {
-        resizeRgbaBilinear(static_cast<const uint8_t*>(srcPixels), srcW, srcH, srcStride,
-                           static_cast<uint8_t*>(dstPixels), dstW, dstH, dstStride);
-    }
+    resizeRgbaHighQuality(
+        static_cast<const uint8_t*>(srcPixels),
+        static_cast<int>(srcInfo.width),
+        static_cast<int>(srcInfo.height),
+        static_cast<int>(srcInfo.stride),
+        static_cast<uint8_t*>(dstPixels),
+        static_cast<int>(dstInfo.width),
+        static_cast<int>(dstInfo.height),
+        static_cast<int>(dstInfo.stride)
+    );
 
     AndroidBitmap_unlockPixels(env, dstBitmap);
     AndroidBitmap_unlockPixels(env, srcBitmap);
@@ -160,10 +220,7 @@ Java_com_heimdall_nfcc_core_NativeMediaBridge_nativeCropResizeRgbaBitmap(
     AndroidBitmapInfo srcInfo{}, dstInfo{};
     if (AndroidBitmap_getInfo(env, srcBitmap, &srcInfo) != ANDROID_BITMAP_RESULT_SUCCESS ||
         AndroidBitmap_getInfo(env, dstBitmap, &dstInfo) != ANDROID_BITMAP_RESULT_SUCCESS) return JNI_FALSE;
-    if (srcInfo.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
-        dstInfo.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
-        srcInfo.width == 0 || srcInfo.height == 0 ||
-        dstInfo.width == 0 || dstInfo.height == 0) return JNI_FALSE;
+    if (!isValidBitmapInfo(srcInfo) || !isValidBitmapInfo(dstInfo)) return JNI_FALSE;
 
     const int imgW = static_cast<int>(srcInfo.width), imgH = static_cast<int>(srcInfo.height);
     const int cropX = std::max(0, std::min(static_cast<int>(srcX), imgW - 1));
@@ -184,19 +241,12 @@ Java_com_heimdall_nfcc_core_NativeMediaBridge_nativeCropResizeRgbaBitmap(
     const int srcStride = static_cast<int>(srcInfo.stride), dstStride = static_cast<int>(dstInfo.stride);
     const uint8_t* cropOrigin = static_cast<const uint8_t*>(srcPixels) +
                                 static_cast<size_t>(cropY) * static_cast<size_t>(srcStride) +
-                                static_cast<size_t>(cropX) * 4;
-    auto* dstBytes = static_cast<uint8_t*>(dstPixels);
+                                static_cast<size_t>(cropX) * 4u;
 
-    if (cropW == dstW && cropH == dstH) {
-        const size_t rowBytes = static_cast<size_t>(dstW) * 4;
-        for (int y = 0; y < dstH; ++y) {
-            std::memcpy(dstBytes + y * dstStride, cropOrigin + y * srcStride, rowBytes);
-        }
-    } else if (cropW > dstW && cropH > dstH) {
-        resizeRgbaArea(cropOrigin, cropW, cropH, srcStride, dstBytes, dstW, dstH, dstStride);
-    } else {
-        resizeRgbaBilinear(cropOrigin, cropW, cropH, srcStride, dstBytes, dstW, dstH, dstStride);
-    }
+    resizeRgbaHighQuality(
+        cropOrigin, cropW, cropH, srcStride,
+        static_cast<uint8_t*>(dstPixels), dstW, dstH, dstStride
+    );
 
     AndroidBitmap_unlockPixels(env, dstBitmap);
     AndroidBitmap_unlockPixels(env, srcBitmap);

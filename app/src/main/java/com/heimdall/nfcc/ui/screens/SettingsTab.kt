@@ -73,6 +73,8 @@ import androidx.compose.material.icons.outlined.SystemUpdateAlt
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material3.AlertDialog
@@ -219,7 +221,9 @@ private data class OtaUpdateInfo(
     val versionCode: Long,
     val releaseNotes: String,
     val downloadUrl: String,
-    val publishedAt: Long = 0L
+    val publishedAt: Long = 0L,
+    val buildPhase: String = "GA",
+    val channel: String = "stable"
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -487,13 +491,15 @@ fun SettingsTab(
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var isDownloadingUpdate by remember { mutableStateOf(false) }
     var updateDownloadProgress by remember { mutableStateOf<Float?>(null) }
+    var updateChannel by remember { mutableStateOf(AppSettingsPrefs.getUpdateChannel(context)) }
+    var showUpdateChannelDialog by remember { mutableStateOf(false) }
+    var showInsiderWarningDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
     var showSignOutDialog by remember { mutableStateOf(false) }
     var showAppLockManageDialog by remember { mutableStateOf(false) }
     var showAutoLockTimeoutDialog by remember { mutableStateOf(false) }
     var activePolicySheet by remember { mutableStateOf<PolicySheetContent?>(null) }
 
-    val versionName = remember { OtaUpdateManager.getAppVersionName(context) }
     val versionCode = remember { OtaUpdateManager.getAppVersionCode(context) }
 
     val rawUsername = customUsername.ifBlank {
@@ -811,7 +817,7 @@ fun SettingsTab(
                         FilledTonalButton(
                             onClick = {
                                 AppLogger.action("Profile", "open_trakteer")
-                                runCatching { uriHandler.openUri("https://trakteer.id/nfcc") }
+                                runCatching { uriHandler.openUri("https://trakteer.id/empat7") }
                             },
                             modifier = Modifier.fillMaxWidth(),
                             colors = ButtonDefaults.filledTonalButtonColors(
@@ -1171,26 +1177,52 @@ fun SettingsTab(
                         onClick = {
                             if (isCheckingUpdate) return@SegmentedListItem
                             isCheckingUpdate = true
+                            val selectedChannel = updateChannel
                             val dbRef = FirebaseDatabase.getInstance().reference
-                            dbRef.child("appUpdates").child("latest")
+
+                            fun evaluateUpdate(update: OtaUpdateInfo?) {
+                                isCheckingUpdate = false
+                                if (update != null &&
+                                    OtaUpdateManager.isPhaseAllowedForChannel(update.buildPhase, selectedChannel) &&
+                                    update.versionCode > versionCode
+                                ) {
+                                    availableUpdate = update
+                                } else {
+                                    showFeedback("Sudah versi terbaru (${OtaUpdateManager.formatVersionBuild(context)})")
+                                }
+                            }
+
+                            fun checkFallbackUpdate() {
+                                dbRef.child("appUpdates").child("latest")
+                                    .addListenerForSingleValueEvent(object : ValueEventListener {
+                                        override fun onDataChange(snapshot: DataSnapshot) {
+                                            evaluateUpdate(parseOtaUpdateSnapshot(snapshot))
+                                        }
+
+                                        override fun onCancelled(error: DatabaseError) {
+                                            isCheckingUpdate = false
+                                            showFeedback("Gagal cek update. Coba lagi bentar.")
+                                        }
+                                    })
+                            }
+
+                            dbRef.child("appConfig").child("updateChannels").child(selectedChannel.key)
                                 .addListenerForSingleValueEvent(object : ValueEventListener {
                                     override fun onDataChange(snapshot: DataSnapshot) {
-                                        isCheckingUpdate = false
-                                        val update = parseOtaUpdateSnapshot(snapshot)
-                                        if (update != null && update.versionCode > versionCode) {
-                                            availableUpdate = update
+                                        val channelUpdate = parseOtaUpdateSnapshot(snapshot)
+                                        if (channelUpdate != null) {
+                                            evaluateUpdate(channelUpdate)
                                         } else {
-                                            showFeedback("Sudah versi terbaru (${OtaUpdateManager.formatVersionBuild(context)})")
+                                            checkFallbackUpdate()
                                         }
                                     }
 
                                     override fun onCancelled(error: DatabaseError) {
-                                        isCheckingUpdate = false
-                                        showFeedback("Gagal cek update. Coba lagi bentar.")
+                                        checkFallbackUpdate()
                                     }
                                 })
                         },
-                        shapes = ListItemDefaults.segmentedShapes(0, 8),
+                        shapes = ListItemDefaults.segmentedShapes(0, 9),
                         colors = segColors,
                         leadingContent = { Icon(Icons.Outlined.SystemUpdateAlt, contentDescription = null) },
                         trailingContent = {
@@ -1206,8 +1238,23 @@ fun SettingsTab(
                         content = { Text("Cek Update") }
                     )
                     SegmentedListItem(
+                        onClick = { showUpdateChannelDialog = true },
+                        shapes = ListItemDefaults.segmentedShapes(1, 9),
+                        colors = segColors,
+                        leadingContent = { Icon(Icons.Outlined.Tune, contentDescription = null) },
+                        trailingContent = {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        supportingContent = { Text(updateChannel.label) },
+                        content = { Text("Channel update") }
+                    )
+                    SegmentedListItem(
                         onClick = { activePolicySheet = PolicyDocuments.privacyPolicy },
-                        shapes = ListItemDefaults.segmentedShapes(1, 8),
+                        shapes = ListItemDefaults.segmentedShapes(2, 9),
                         colors = segColors,
                         leadingContent = { Icon(Icons.Outlined.Lock, contentDescription = null) },
                         trailingContent = {
@@ -1221,7 +1268,7 @@ fun SettingsTab(
                     )
                     SegmentedListItem(
                         onClick = { activePolicySheet = PolicyDocuments.termsOfService },
-                        shapes = ListItemDefaults.segmentedShapes(2, 8),
+                        shapes = ListItemDefaults.segmentedShapes(3, 9),
                         colors = segColors,
                         leadingContent = { Icon(Icons.Outlined.Badge, contentDescription = null) },
                         trailingContent = {
@@ -1235,7 +1282,7 @@ fun SettingsTab(
                     )
                     SegmentedListItem(
                         onClick = { activePolicySheet = PolicyDocuments.communityGuidelines },
-                        shapes = ListItemDefaults.segmentedShapes(3, 8),
+                        shapes = ListItemDefaults.segmentedShapes(4, 9),
                         colors = segColors,
                         leadingContent = { Icon(Icons.Outlined.Groups, contentDescription = null) },
                         trailingContent = {
@@ -1249,7 +1296,7 @@ fun SettingsTab(
                     )
                     SegmentedListItem(
                         onClick = { activePolicySheet = PolicyDocuments.childSafetyPolicy },
-                        shapes = ListItemDefaults.segmentedShapes(4, 8),
+                        shapes = ListItemDefaults.segmentedShapes(5, 9),
                         colors = segColors,
                         leadingContent = { Icon(Icons.Outlined.Shield, contentDescription = null) },
                         trailingContent = {
@@ -1264,7 +1311,7 @@ fun SettingsTab(
                     )
                     SegmentedListItem(
                         onClick = { showReportStatusSheet = true },
-                        shapes = ListItemDefaults.segmentedShapes(5, 8),
+                        shapes = ListItemDefaults.segmentedShapes(6, 9),
                         colors = segColors,
                         leadingContent = { Icon(Icons.Outlined.Info, contentDescription = null) },
                         trailingContent = {
@@ -1278,7 +1325,7 @@ fun SettingsTab(
                     )
                     SegmentedListItem(
                         onClick = { activePolicySheet = PolicyDocuments.openSourceLicenses },
-                        shapes = ListItemDefaults.segmentedShapes(6, 8),
+                        shapes = ListItemDefaults.segmentedShapes(7, 9),
                         colors = segColors,
                         leadingContent = { Icon(Icons.Outlined.Info, contentDescription = null) },
                         trailingContent = {
@@ -1292,7 +1339,7 @@ fun SettingsTab(
                     )
                     SegmentedListItem(
                         onClick = { showAboutDialog = true },
-                        shapes = ListItemDefaults.segmentedShapes(7, 8),
+                        shapes = ListItemDefaults.segmentedShapes(8, 9),
                         colors = segColors,
                         leadingContent = { Icon(Icons.Outlined.Info, contentDescription = null) },
                         trailingContent = {
@@ -1936,6 +1983,143 @@ fun SettingsTab(
         )
     }
 
+    if (showUpdateChannelDialog) {
+        val channels = listOf(
+            Triple(
+                OtaUpdateManager.UpdateChannel.STABLE,
+                "Stable",
+                "Rilis stabil dan teruji"
+            ),
+            Triple(
+                OtaUpdateManager.UpdateChannel.INSIDER,
+                "Insider",
+                "Akses awal build Beta dan Pre-release"
+            )
+        )
+        AlertDialog(
+            onDismissRequest = { showUpdateChannelDialog = false },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            icon = {
+                Icon(
+                    imageVector = Icons.Outlined.Tune,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(28.dp)
+                )
+            },
+            title = {
+                Text(
+                    text = "Channel update",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                val segColors = ListItemDefaults.segmentedColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    selectedContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                    channels.forEachIndexed { index, (channel, label, desc) ->
+                        val isSelected = updateChannel == channel
+                        SegmentedListItem(
+                            selected = isSelected,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (channel == updateChannel) {
+                                    showUpdateChannelDialog = false
+                                } else if (channel == OtaUpdateManager.UpdateChannel.INSIDER) {
+                                    showUpdateChannelDialog = false
+                                    showInsiderWarningDialog = true
+                                } else {
+                                    AppSettingsPrefs.setUpdateChannel(context, channel)
+                                    updateChannel = channel
+                                    showUpdateChannelDialog = false
+                                    showFeedback("Channel update diubah ke ${channel.label}")
+                                }
+                            },
+                            shapes = ListItemDefaults.segmentedShapes(index, channels.size),
+                            colors = segColors,
+                            trailingContent = if (isSelected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = "Terpilih",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            } else null,
+                            supportingContent = { Text(desc) },
+                            content = { Text(label) }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showUpdateChannelDialog = false }) {
+                    Text("Tutup", color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        )
+    }
+
+    if (showInsiderWarningDialog) {
+        AlertDialog(
+            onDismissRequest = { showInsiderWarningDialog = false },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            icon = {
+                Icon(
+                    imageVector = Icons.Outlined.WarningAmber,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier.size(28.dp)
+                )
+            },
+            title = {
+                Text(
+                    text = "Pindah ke channel Insider?",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "Build Insider itu versi Beta/Pre-release dan belum stabil. Mungkin ada bug, crash, atau fitur yang berubah. Kalau nemu bug, DM @gresser ya.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { showInsiderWarningDialog = false }) {
+                    Text("Batal", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        AppSettingsPrefs.setUpdateChannel(
+                            context,
+                            OtaUpdateManager.UpdateChannel.INSIDER
+                        )
+                        updateChannel = OtaUpdateManager.UpdateChannel.INSIDER
+                        showInsiderWarningDialog = false
+                        showFeedback("Channel update diubah ke Insider")
+                    }
+                ) {
+                    Text(
+                        text = "Tetap pindah",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        )
+    }
+
     if (showAboutDialog) {
         AlertDialog(
             onDismissRequest = { showAboutDialog = false },
@@ -1950,7 +2134,7 @@ fun SettingsTab(
             },
             text = {
                 Text(
-                    text = "NF Community Center\nHeimdall Technology\nVersi $versionName · ${OtaUpdateManager.BUILD_CHANNEL} (Build $versionCode)\nLisensi: GNU AGPL-3.0",
+                    text = "NF Community Center\nHeimdall Technology\nVersi ${OtaUpdateManager.formatVersionBuild(context)}\nLisensi: GNU AGPL-3.0",
                     style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 24.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -2787,26 +2971,48 @@ private fun OtaUpdateAvailableSheet(
                     )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        val phaseText = OtaUpdateManager.phaseLabel(update.buildPhase)
+                        val channelEnum = OtaUpdateManager.UpdateChannel.fromKey(update.channel)
                         Surface(
                             shape = RoundedCornerShape(6.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerHigh
                         ) {
                             Text(
-                                text = "v${update.versionName.removePrefix("v")}",
+                                text = "v${update.versionName.removePrefix("v")} $phaseText",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                             )
                         }
-                        Text(
-                            text = "Versi Build ${update.versionCode}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (channelEnum == OtaUpdateManager.UpdateChannel.INSIDER) {
+                                MaterialTheme.colorScheme.tertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            }
+                        ) {
+                            Text(
+                                text = channelEnum.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = if (channelEnum == OtaUpdateManager.UpdateChannel.INSIDER) {
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                },
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
                     }
+                    Text(
+                        text = "Build ${update.versionCode}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 
@@ -3004,12 +3210,22 @@ private fun parseOtaUpdateSnapshot(snapshot: DataSnapshot): OtaUpdateInfo? {
     val releaseNotes = snapshot.child("releaseNotes").getValue(String::class.java).orEmpty()
     val downloadUrl = snapshot.child("downloadUrl").getValue(String::class.java).orEmpty()
     val publishedAt = snapshot.child("publishedAt").getValue(Long::class.java) ?: 0L
+    val buildPhase = snapshot.child("buildPhase").getValue(String::class.java)
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?: "GA"
+    val channel = snapshot.child("channel").getValue(String::class.java)
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?: "stable"
     return OtaUpdateInfo(
         versionName = versionName,
         versionCode = versionCode,
         releaseNotes = releaseNotes,
         downloadUrl = downloadUrl,
-        publishedAt = publishedAt
+        publishedAt = publishedAt,
+        buildPhase = buildPhase,
+        channel = channel
     )
 }
 

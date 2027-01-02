@@ -52,6 +52,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +68,7 @@ import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.ValueEventListener
 import com.heimdall.nfcc.core.FirebaseRepository
+import com.heimdall.nfcc.core.UserDirectoryCache
 import com.heimdall.nfcc.model.Chat
 
 private data class GroupMemberInfo(
@@ -87,6 +89,7 @@ fun GroupDetailsScreen(
     onGroupClosed: () -> Unit
 ) {
     val context = LocalContext.current
+    val userProfiles by UserDirectoryCache.profilesByUid.collectAsState()
     val groupId = chat.chatId
     val cleanMe = currentUsername.trim().removePrefix("@").ifBlank { "user" }
 
@@ -462,13 +465,19 @@ fun GroupDetailsScreen(
             Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
                 members.forEachIndexed { index, member ->
                     val isMe = member.uid == currentUid
+                    val liveProfile = userProfiles[member.uid]
+                    val liveUsername = liveProfile?.username?.takeIf { it.isNotBlank() } ?: member.username
+                    val liveAvatarUrl = liveProfile?.let { p ->
+                        p.avatarThumbUrl?.takeIf { it.isNotBlank() } ?: p.avatarUrl?.takeIf { it.isNotBlank() }
+                    }
                     SegmentedListItem(
                         shapes = ListItemDefaults.segmentedShapes(index, members.size),
                         colors = segColors,
                         leadingContent = {
                             ExpressiveChatAvatar(
-                                title = member.username,
-                                size = 40.dp
+                                title = liveUsername,
+                                size = 40.dp,
+                                avatarUrl = liveAvatarUrl
                             )
                         },
                         trailingContent = if (member.isOwner) {
@@ -483,7 +492,7 @@ fun GroupDetailsScreen(
                         } else null,
                         content = {
                             Text(
-                                text = if (isMe) "Kamu (@${member.username})" else "@${member.username}",
+                                text = if (isMe) "Kamu (@$liveUsername)" else "@$liveUsername",
                                 maxLines = 1
                             )
                         }

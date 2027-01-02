@@ -48,6 +48,17 @@
       ".write": "auth != null && root.child('admins').child(auth.uid).val() === true"
     },
 
+    "appConfig": {
+      "latestUpdate": {
+        ".read": "auth != null",
+        ".write": "auth != null && root.child('admins').child(auth.uid).val() === true"
+      },
+      "updateChannels": {
+        ".read": "auth != null",
+        ".write": "auth != null && root.child('admins').child(auth.uid).val() === true"
+      }
+    },
+
     "personalNotes": {
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",

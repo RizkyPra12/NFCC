@@ -56,6 +56,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,6 +78,7 @@ import com.heimdall.nfcc.core.AppMemoryCache
 import com.heimdall.nfcc.core.AppSettingsPrefs
 import com.heimdall.nfcc.core.ChatDiskCache
 import com.heimdall.nfcc.core.FirebaseRepository
+import com.heimdall.nfcc.core.UserDirectoryCache
 import com.heimdall.nfcc.model.Chat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -109,9 +111,12 @@ fun ContactInfoScreen(
             ?: "Pengguna"
     }
     val peerUid = chat.recipientUid
-    val baseUsername = remember(chat) {
+    val userProfiles by UserDirectoryCache.profilesByUid.collectAsState()
+    val livePeerProfile = if (!chat.isSelfChat && peerUid.isNotBlank()) userProfiles[peerUid] else null
+    val baseUsername = remember(chat, livePeerProfile?.username) {
         when {
             chat.isSelfChat -> "Catatan Pribadi"
+            !livePeerProfile?.username.isNullOrBlank() -> livePeerProfile!!.username
             chat.recipientUsername.isNotBlank() -> chat.recipientUsername
             chat.sender.isNotBlank() -> chat.sender
             else -> "Pengguna"
@@ -159,6 +164,9 @@ fun ContactInfoScreen(
     }
 
     val effectiveTitle = customNickname.ifBlank { baseUsername }
+    val effectiveAvatarUrl = livePeerProfile?.let { p ->
+        p.avatarUrl?.takeIf { it.isNotBlank() } ?: p.avatarThumbUrl?.takeIf { it.isNotBlank() }
+    } ?: peerAvatarUrl
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -220,9 +228,9 @@ fun ContactInfoScreen(
                                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                     modifier = Modifier.size(38.dp)
                                 )
-                            } else if (!peerAvatarUrl.isNullOrBlank()) {
+                            } else if (!effectiveAvatarUrl.isNullOrBlank()) {
                                 NetworkAvatarImage(
-                                    url = peerAvatarUrl!!,
+                                    url = effectiveAvatarUrl,
                                     contentDescription = effectiveTitle,
                                     modifier = Modifier
                                         .size(84.dp)

@@ -23,9 +23,19 @@ import javax.net.ssl.HttpsURLConnection
  * certificate verification, and MediaFire redirect resolution for OTA updates.
  */
 object OtaUpdateManager {
+    enum class UpdateChannel(val key: String, val label: String) {
+        STABLE("stable", "Stable"),
+        INSIDER("insider", "Insider");
+
+        companion object {
+            fun fromKey(raw: String?): UpdateChannel =
+                entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: STABLE
+        }
+    }
+
     val BUILD_CHANNEL: String = BuildConfig.BUILD_PHASE_LABEL
     private const val PINNED_CERT_SHA256 =
-        "2eae6ad1839092ea86509d044f281fedc983e741d7e88e48c5d66b84574598a5"
+        "9412946bafa54fdf6da3cc57234a6afc6f2d24f67b0bacb0f3cf3684e361e2ba"
 
     private val VERSION_REGEX =
         Regex("^v?(\\d+(?:\\.\\d+)*)(?:[-_+])?([A-Za-z0-9._-]*?)(?:\\s*\\(Build\\s+(\\d+)\\))?$")
@@ -59,13 +69,40 @@ object OtaUpdateManager {
 
     fun getAppVersionName(context: Context): String = try {
         val raw = getPackageInfoCompat(context.packageManager, context.packageName, 0).versionName?.trim().orEmpty()
-        if (raw.isNotEmpty()) raw.removePrefix("v") else "1.0.0 Alpha"
+        if (raw.isNotEmpty()) raw.removePrefix("v") else "1.0.0"
     } catch (_: Exception) {
-        "1.0.0 Alpha"
+        "1.0.0"
     }
 
-    fun formatVersionBuild(context: Context): String =
-        "${getAppVersionName(context)} · $BUILD_CHANNEL (Build ${getAppVersionCode(context)})"
+    fun formatVersionBuild(context: Context): String {
+        val versionName = getAppVersionName(context)
+        val versionCode = getAppVersionCode(context)
+        return if (BuildConfig.BUILD_CHANNEL == "GA") {
+            "$versionName (Build $versionCode)"
+        } else {
+            "$versionName $BUILD_CHANNEL (Build $versionCode)"
+        }
+    }
+
+    fun phaseLabel(rawPhase: String?): String =
+        when (rawPhase?.trim()?.uppercase(Locale.ROOT).orEmpty()) {
+            "DEV" -> "Dev Build"
+            "NIGHTLY" -> "Nightly"
+            "ALPHA" -> "Alpha"
+            "BETA" -> "Beta"
+            "PR" -> "Pre-release"
+            "RC" -> "Release Candidate"
+            "GA", "" -> "Stable"
+            else -> rawPhase!!.trim()
+        }
+
+    fun isPhaseAllowedForChannel(rawPhase: String?, channel: UpdateChannel): Boolean {
+        val normalized = rawPhase?.trim()?.uppercase(Locale.ROOT).orEmpty()
+        return when (channel) {
+            UpdateChannel.STABLE -> normalized.isEmpty() || normalized == "GA"
+            UpdateChannel.INSIDER -> normalized.isEmpty() || normalized in setOf("BETA", "PR", "RC", "GA")
+        }
+    }
 
     fun sanitizeVersionTag(raw: String): String {
         val cleaned = UNSAFE_VERSION_CHARS.replace(

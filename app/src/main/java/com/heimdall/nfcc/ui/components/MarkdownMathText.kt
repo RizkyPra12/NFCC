@@ -16,11 +16,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckBox
+import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -101,12 +105,19 @@ fun MarkdownMathText(
                 }
 
                 is MdBlock.BulletItem -> {
+                    val marker = when (block.indentLevel) {
+                        0 -> "•"
+                        1 -> "◦"
+                        else -> "▪"
+                    }
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = (block.indentLevel * 14).dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "•",
+                            text = marker,
                             style = bodyStyle.copy(color = accentColor, fontWeight = FontWeight.Bold),
                             modifier = Modifier.padding(start = 4.dp)
                         )
@@ -122,9 +133,47 @@ fun MarkdownMathText(
                     }
                 }
 
+                is MdBlock.TaskItem -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = (block.indentLevel * 14).dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Icon(
+                            imageVector = if (block.checked) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                            contentDescription = if (block.checked) "Selesai" else "Belum selesai",
+                            tint = if (block.checked) accentColor else textColor.copy(alpha = 0.55f),
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(18.dp)
+                        )
+                        val taskStyle = if (block.checked) {
+                            bodyStyle.copy(
+                                color = textColor.copy(alpha = 0.65f),
+                                textDecoration = TextDecoration.LineThrough
+                            )
+                        } else {
+                            bodyStyle
+                        }
+                        InlineMarkdownText(
+                            text = block.text,
+                            style = taskStyle,
+                            textColor = taskStyle.color,
+                            accentColor = accentColor,
+                            codeBgColor = codeBgColor,
+                            onLinkClick = onLinkClick,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
                 is MdBlock.NumberedItem -> {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = (block.indentLevel * 14).dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
@@ -142,6 +191,26 @@ fun MarkdownMathText(
                             modifier = Modifier.weight(1f)
                         )
                     }
+                }
+
+                is MdBlock.HorizontalRule -> {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        color = textColor.copy(alpha = 0.16f)
+                    )
+                }
+
+                is MdBlock.Table -> {
+                    MarkdownTableCard(
+                        headers = block.headers,
+                        alignments = block.alignments,
+                        rows = block.rows,
+                        bodyStyle = bodyStyle,
+                        textColor = textColor,
+                        accentColor = accentColor,
+                        codeBgColor = codeBgColor,
+                        onLinkClick = onLinkClick
+                    )
                 }
 
                 is MdBlock.Blockquote -> {
@@ -222,6 +291,107 @@ fun MarkdownMathText(
                         codeBgColor = codeBgColor,
                         onLinkClick = onLinkClick
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkdownTableCard(
+    headers: List<String>,
+    alignments: List<TextAlign>,
+    rows: List<List<String>>,
+    bodyStyle: TextStyle,
+    textColor: Color,
+    accentColor: Color,
+    codeBgColor: Color,
+    onLinkClick: (String) -> Unit
+) {
+    val colCount = maxOf(headers.size, rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
+    val colWidths = remember(headers, rows, colCount) {
+        List(colCount) { c ->
+            val maxChars = maxOf(
+                headers.getOrNull(c)?.length ?: 0,
+                rows.maxOfOrNull { it.getOrNull(c)?.length ?: 0 } ?: 0
+            )
+            when {
+                maxChars <= 8 -> 84.dp
+                maxChars <= 16 -> 124.dp
+                maxChars <= 28 -> 168.dp
+                else -> 212.dp
+            }
+        }
+    }
+    val dividerColor = textColor.copy(alpha = 0.12f)
+    val headerBg = accentColor.copy(alpha = 0.12f)
+    val zebraBg = textColor.copy(alpha = 0.035f)
+
+    Surface(
+        color = codeBgColor.copy(alpha = 0.65f),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+        ) {
+            Row(
+                modifier = Modifier
+                    .background(headerBg)
+                    .padding(vertical = 8.dp, horizontal = 6.dp)
+            ) {
+                for (c in 0 until colCount) {
+                    val cellText = headers.getOrNull(c).orEmpty()
+                    val align = alignments.getOrNull(c) ?: TextAlign.Start
+                    InlineMarkdownText(
+                        text = cellText,
+                        style = bodyStyle.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            textAlign = align
+                        ),
+                        textColor = textColor,
+                        accentColor = accentColor,
+                        codeBgColor = codeBgColor,
+                        onLinkClick = onLinkClick,
+                        modifier = Modifier
+                            .widthIn(min = colWidths[c], max = colWidths[c])
+                            .padding(horizontal = 8.dp)
+                    )
+                }
+            }
+            HorizontalDivider(color = dividerColor)
+            rows.forEachIndexed { rIdx, row ->
+                Row(
+                    modifier = Modifier
+                        .background(if (rIdx % 2 == 1) zebraBg else Color.Transparent)
+                        .padding(vertical = 7.dp, horizontal = 6.dp)
+                ) {
+                    for (c in 0 until colCount) {
+                        val cellText = row.getOrNull(c).orEmpty()
+                        val align = alignments.getOrNull(c) ?: TextAlign.Start
+                        InlineMarkdownText(
+                            text = cellText,
+                            style = bodyStyle.copy(
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                textAlign = align
+                            ),
+                            textColor = textColor,
+                            accentColor = accentColor,
+                            codeBgColor = codeBgColor,
+                            onLinkClick = onLinkClick,
+                            modifier = Modifier
+                                .widthIn(min = colWidths[c], max = colWidths[c])
+                                .padding(horizontal = 8.dp)
+                        )
+                    }
+                }
+                if (rIdx < rows.lastIndex) {
+                    HorizontalDivider(color = dividerColor)
                 }
             }
         }
@@ -322,17 +492,66 @@ private fun InlineMarkdownText(
 
 private sealed interface MdBlock {
     data class Heading(val level: Int, val text: String) : MdBlock
-    data class BulletItem(val text: String) : MdBlock
-    data class NumberedItem(val number: String, val text: String) : MdBlock
+    data class BulletItem(val text: String, val indentLevel: Int = 0) : MdBlock
+    data class TaskItem(val checked: Boolean, val text: String, val indentLevel: Int = 0) : MdBlock
+    data class NumberedItem(val number: String, val text: String, val indentLevel: Int = 0) : MdBlock
     data class Blockquote(val text: String) : MdBlock
     data class CodeBlock(val language: String, val code: String) : MdBlock
     data class DisplayMath(val latex: String) : MdBlock
+    data class Table(
+        val headers: List<String>,
+        val alignments: List<TextAlign>,
+        val rows: List<List<String>>
+    ) : MdBlock
+    data object HorizontalRule : MdBlock
     data class Paragraph(val text: String) : MdBlock
 }
 
 private val HEADING_REGEX = Regex("^(#{1,6})\\s+(.*)$")
-private val BULLET_REGEX = Regex("^[-*]\\s+(.*)$")
-private val NUMBERED_REGEX = Regex("^(\\d+)\\.\\s+(.*)$")
+private val TASK_REGEX = Regex("^(\\s*)[-*+]\\s+\\[([ xX])]\\s+(.*)$")
+private val BULLET_REGEX = Regex("^(\\s*)[-*+]\\s+(.*)$")
+private val NUMBERED_REGEX = Regex("^(\\s*)(\\d+)\\.\\s+(.*)$")
+private val HR_REGEX = Regex("^([-*_])(?:\\s*\\1){2,}$")
+private val TABLE_SEP_CELL_REGEX = Regex("^:?-{2,}:?$")
+
+private fun splitTableRow(line: String): List<String> {
+    var s = line.trim()
+    if (s.startsWith("|")) s = s.substring(1)
+    if (s.endsWith("|") && !s.endsWith("\\|")) s = s.dropLast(1)
+    val cells = mutableListOf<String>()
+    val cur = StringBuilder()
+    var j = 0
+    while (j < s.length) {
+        if (s[j] == '\\' && j + 1 < s.length && s[j + 1] == '|') {
+            cur.append('|')
+            j += 2
+        } else if (s[j] == '|') {
+            cells.add(cur.toString().trim())
+            cur.clear()
+            j++
+        } else {
+            cur.append(s[j])
+            j++
+        }
+    }
+    cells.add(cur.toString().trim())
+    return cells
+}
+
+private fun parseTableSeparator(line: String): List<TextAlign>? {
+    if (!line.contains('|')) return null
+    val cells = splitTableRow(line)
+    if (cells.isEmpty() || cells.any { !TABLE_SEP_CELL_REGEX.matches(it) }) return null
+    return cells.map { cell ->
+        val left = cell.startsWith(":")
+        val right = cell.endsWith(":")
+        when {
+            left && right -> TextAlign.Center
+            right -> TextAlign.End
+            else -> TextAlign.Start
+        }
+    }
+}
 
 private fun parseMarkdownBlocks(markdown: String): List<MdBlock> {
     val lines = markdown.replace("\r\n", "\n").split('\n')
@@ -443,6 +662,34 @@ private fun parseMarkdownBlocks(markdown: String): List<MdBlock> {
             continue
         }
 
+        // Horizontal rule
+        if (HR_REGEX.matches(trimmed)) {
+            flushParagraph()
+            blocks.add(MdBlock.HorizontalRule)
+            i++
+            continue
+        }
+
+        // GFM pipe table (header + separator + 0..N rows)
+        if (trimmed.contains('|') && i + 1 < lines.size) {
+            val alignments = parseTableSeparator(lines[i + 1].trim())
+            if (alignments != null) {
+                flushParagraph()
+                val headers = splitTableRow(trimmed)
+                val rows = mutableListOf<List<String>>()
+                i += 2
+                while (i < lines.size) {
+                    val rowTrim = lines[i].trim()
+                    if (rowTrim.isEmpty() || !rowTrim.contains('|')) break
+                    if (parseTableSeparator(rowTrim) != null) break
+                    rows.add(splitTableRow(rowTrim))
+                    i++
+                }
+                blocks.add(MdBlock.Table(headers, alignments, rows))
+                continue
+            }
+        }
+
         // Heading
         HEADING_REGEX.matchEntire(trimmed)?.let { match ->
             flushParagraph()
@@ -464,18 +711,30 @@ private fun parseMarkdownBlocks(markdown: String): List<MdBlock> {
             continue
         }
 
-        // Bullet list item
-        BULLET_REGEX.matchEntire(trimmed)?.let { match ->
+        // Task list item
+        TASK_REGEX.matchEntire(line)?.let { match ->
             flushParagraph()
-            blocks.add(MdBlock.BulletItem(match.groupValues[1]))
+            val indent = (match.groupValues[1].replace("\t", "  ").length / 2).coerceIn(0, 3)
+            val checked = match.groupValues[2].equals("x", ignoreCase = true)
+            blocks.add(MdBlock.TaskItem(checked, match.groupValues[3], indent))
+            i++
+            continue
+        }
+
+        // Bullet list item
+        BULLET_REGEX.matchEntire(line)?.let { match ->
+            flushParagraph()
+            val indent = (match.groupValues[1].replace("\t", "  ").length / 2).coerceIn(0, 3)
+            blocks.add(MdBlock.BulletItem(match.groupValues[2], indent))
             i++
             continue
         }
 
         // Numbered list item
-        NUMBERED_REGEX.matchEntire(trimmed)?.let { match ->
+        NUMBERED_REGEX.matchEntire(line)?.let { match ->
             flushParagraph()
-            blocks.add(MdBlock.NumberedItem(match.groupValues[1], match.groupValues[2]))
+            val indent = (match.groupValues[1].replace("\t", "  ").length / 2).coerceIn(0, 3)
+            blocks.add(MdBlock.NumberedItem(match.groupValues[2], match.groupValues[3], indent))
             i++
             continue
         }
@@ -516,6 +775,13 @@ private fun buildInlineAnnotatedString(
     var i = 0
     val len = text.length
     while (i < len) {
+        // Escaped markdown punctuation (\*, \_, \`, \$, \|, \~)
+        if (text[i] == '\\' && i + 1 < len && text[i + 1] in "*_`$~|[]\\") {
+            append(text[i + 1])
+            i += 2
+            continue
+        }
+
         // Inline code: `...`
         if (text[i] == '`') {
             val end = text.indexOf('`', i + 1)
@@ -540,6 +806,18 @@ private fun buildInlineAnnotatedString(
             }
         }
 
+        // Inline display-style LaTeX mid-paragraph: $$...$$
+        if (i + 1 < len && text[i] == '$' && text[i + 1] == '$') {
+            val end = text.indexOf("$$", i + 2)
+            if (end > i + 2) {
+                pushStyle(mathStyle)
+                append(latexToUnicode(text.substring(i + 2, end)))
+                pop()
+                i = end + 2
+                continue
+            }
+        }
+
         // Inline LaTeX: $...$
         if (text[i] == '$' && (i + 1 >= len || text[i + 1] != '$')) {
             val end = text.indexOf('$', i + 1)
@@ -552,9 +830,50 @@ private fun buildInlineAnnotatedString(
             }
         }
 
-        // Bold: **...**
-        if (i + 1 < len && text[i] == '*' && text[i + 1] == '*') {
-            val end = text.indexOf("**", i + 2)
+        // Strikethrough: ~~...~~
+        if (i + 1 < len && text[i] == '~' && text[i + 1] == '~') {
+            val end = text.indexOf("~~", i + 2)
+            if (end > i + 2) {
+                pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
+                append(
+                    buildInlineAnnotatedString(
+                        text.substring(i + 2, end),
+                        textColor,
+                        accentColor,
+                        codeBgColor,
+                        onLinkClick
+                    )
+                )
+                pop()
+                i = end + 2
+                continue
+            }
+        }
+
+        // Bold + Italic: ***...***
+        if (i + 2 < len && text[i] == '*' && text[i + 1] == '*' && text[i + 2] == '*') {
+            val end = text.indexOf("***", i + 3)
+            if (end > i + 3) {
+                pushStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic))
+                append(
+                    buildInlineAnnotatedString(
+                        text.substring(i + 3, end),
+                        textColor,
+                        accentColor,
+                        codeBgColor,
+                        onLinkClick
+                    )
+                )
+                pop()
+                i = end + 3
+                continue
+            }
+        }
+
+        // Bold: **...** or __...__
+        if (i + 1 < len && ((text[i] == '*' && text[i + 1] == '*') || (text[i] == '_' && text[i + 1] == '_'))) {
+            val delim = if (text[i] == '*') "**" else "__"
+            val end = text.indexOf(delim, i + 2)
             if (end > i + 2) {
                 pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
                 append(
@@ -572,10 +891,28 @@ private fun buildInlineAnnotatedString(
             }
         }
 
-        // Italic: *...*
+        // Italic: *...* or word-bounded _..._
         if (text[i] == '*' && i + 1 < len && !text[i + 1].isWhitespace()) {
             val end = text.indexOf('*', i + 1)
             if (end > i + 1 && !text[end - 1].isWhitespace()) {
+                pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
+                append(
+                    buildInlineAnnotatedString(
+                        text.substring(i + 1, end),
+                        textColor,
+                        accentColor,
+                        codeBgColor,
+                        onLinkClick
+                    )
+                )
+                pop()
+                i = end + 1
+                continue
+            }
+        }
+        if (text[i] == '_' && (i == 0 || !text[i - 1].isLetterOrDigit()) && i + 1 < len && !text[i + 1].isWhitespace()) {
+            val end = text.indexOf('_', i + 1)
+            if (end > i + 1 && !text[end - 1].isWhitespace() && (end + 1 >= len || !text[end + 1].isLetterOrDigit())) {
                 pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
                 append(
                     buildInlineAnnotatedString(
@@ -676,7 +1013,18 @@ private val LATEX_SYMBOLS = mapOf(
     "perp" to "⊥", "parallel" to "∥", "angle" to "∠",
     "therefore" to "∴", "because" to "∵",
     "ldots" to "…", "cdots" to "…", "dots" to "…",
-    "langle" to "⟨", "rangle" to "⟩"
+    "langle" to "⟨", "rangle" to "⟩",
+    "implies" to "⇒", "iff" to "⇔", "mapsto" to "↦",
+    "emptyset" to "∅", "varnothing" to "∅",
+    "neg" to "¬", "lnot" to "¬", "land" to "∧", "wedge" to "∧", "lor" to "∨", "vee" to "∨",
+    "oplus" to "⊕", "otimes" to "⊗", "cong" to "≅", "simeq" to "≃",
+    "lfloor" to "⌊", "rfloor" to "⌋", "lceil" to "⌈", "rceil" to "⌉",
+    "hbar" to "ℏ", "ell" to "ℓ", "Re" to "ℜ", "Im" to "ℑ", "aleph" to "ℵ",
+    "star" to "⋆", "bullet" to "•", "checkmark" to "✓"
+)
+
+private val BLACKBOARD_BOLD = mapOf(
+    'R' to "ℝ", 'N' to "ℕ", 'Z' to "ℤ", 'Q' to "ℚ", 'C' to "ℂ", 'P' to "ℙ", 'E' to "𝔼"
 )
 
 private val SUPERSCRIPTS = mapOf(
@@ -795,15 +1143,80 @@ internal fun latexToUnicode(raw: String): String {
                             }
                             "sqrt" -> {
                                 while (i < len && s[i].isWhitespace()) i++
+                                var rootIndex = ""
+                                if (i < len && s[i] == '[') {
+                                    val closeBr = s.indexOf(']', i + 1)
+                                    if (closeBr > i + 1) {
+                                        rootIndex = toScript(latexToUnicode(s.substring(i + 1, closeBr)), SUPERSCRIPTS, "^")
+                                        i = closeBr + 1
+                                        while (i < len && s[i].isWhitespace()) i++
+                                    }
+                                }
                                 val arg = readBraceGroup(s, i)
                                 if (arg != null) {
                                     i = arg.second
-                                    out.append("√(${latexToUnicode(arg.first)})")
+                                    out.append("${rootIndex}√(${latexToUnicode(arg.first)})")
                                 } else {
-                                    out.append("√")
+                                    out.append("${rootIndex}√")
                                 }
                             }
-                            "text", "mathrm", "textbf", "mathit", "mathbf" -> {
+                            "binom", "dbinom", "tbinom" -> {
+                                while (i < len && s[i].isWhitespace()) i++
+                                val n = readBraceGroup(s, i)
+                                if (n != null) {
+                                    i = n.second
+                                    while (i < len && s[i].isWhitespace()) i++
+                                    val k = readBraceGroup(s, i)
+                                    if (k != null) {
+                                        i = k.second
+                                        out.append("C(${latexToUnicode(n.first)}, ${latexToUnicode(k.first)})")
+                                    } else {
+                                        out.append(latexToUnicode(n.first))
+                                    }
+                                }
+                            }
+                            "mathbb" -> {
+                                while (i < len && s[i].isWhitespace()) i++
+                                val arg = readBraceGroup(s, i)
+                                if (arg != null) {
+                                    i = arg.second
+                                    arg.first.forEach { ch -> out.append(BLACKBOARD_BOLD[ch] ?: ch) }
+                                }
+                            }
+                            "bar", "overline" -> {
+                                while (i < len && s[i].isWhitespace()) i++
+                                val arg = readBraceGroup(s, i)
+                                if (arg != null) {
+                                    i = arg.second
+                                    val inner = latexToUnicode(arg.first)
+                                    out.append(if (inner.length == 1) "$inner\u0304" else "($inner)\u0304")
+                                }
+                            }
+                            "hat", "widehat" -> {
+                                while (i < len && s[i].isWhitespace()) i++
+                                val arg = readBraceGroup(s, i)
+                                if (arg != null) {
+                                    i = arg.second
+                                    val inner = latexToUnicode(arg.first)
+                                    out.append(if (inner.length == 1) "$inner\u0302" else "($inner)\u0302")
+                                }
+                            }
+                            "vec" -> {
+                                while (i < len && s[i].isWhitespace()) i++
+                                val arg = readBraceGroup(s, i)
+                                if (arg != null) {
+                                    i = arg.second
+                                    val inner = latexToUnicode(arg.first)
+                                    out.append(if (inner.length == 1) "$inner\u20D7" else "($inner)\u20D7")
+                                }
+                            }
+                            "begin", "end" -> {
+                                while (i < len && s[i].isWhitespace()) i++
+                                val arg = readBraceGroup(s, i)
+                                if (arg != null) i = arg.second
+                                if (cmd == "begin" && arg?.first?.contains("cases") == true) out.append("{ ")
+                            }
+                            "text", "mathrm", "textbf", "mathit", "mathbf", "operatorname" -> {
                                 while (i < len && s[i].isWhitespace()) i++
                                 val arg = readBraceGroup(s, i)
                                 if (arg != null) {
@@ -811,8 +1224,8 @@ internal fun latexToUnicode(raw: String): String {
                                     out.append(arg.first)
                                 }
                             }
-                            "left", "right" -> {
-                                // Drop sizing modifiers
+                            "left", "right", "displaystyle", "limits" -> {
+                                // Drop sizing/layout modifiers
                             }
                             "quad", "qquad" -> out.append("  ")
                             else -> {
@@ -826,6 +1239,11 @@ internal fun latexToUnicode(raw: String): String {
                         }
                     }
                 }
+            }
+
+            c == '&' -> {
+                out.append("  ")
+                i++
             }
 
             c == '^' -> {

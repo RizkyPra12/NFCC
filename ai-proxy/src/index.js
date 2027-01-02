@@ -965,14 +965,18 @@ async function handleFetch(request, env) {
     const safeTemp = Number.isFinite(Number(body.temperature))
       ? Math.min(1.2, Math.max(0, Number(body.temperature)))
       : 0.3;
+    const wantStream = Boolean(body.stream);
     const upstreamPayload = {
       model: body.model,
       messages: body.messages,
       max_tokens: safeMaxTokens,
       temperature: safeTemp,
-      stream: false,
+      stream: wantStream,
       n: 1,
     };
+    if (wantStream) {
+      upstreamPayload.stream_options = { include_usage: true };
+    }
 
     const upstream = await fetch(`${env.DATABYTE_BASE_URL}/chat/completions`, {
       method: "POST",
@@ -988,6 +992,70 @@ async function handleFetch(request, env) {
     if (!upstream.ok) {
       const status = upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502;
       return jsonResponse({ error: "Upstream AI request failed" }, status);
+    }
+
+    if (wantStream && contentType.includes("text/event-stream") && upstream.body) {
+      if (kv && quotaKeys) {
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let lastUsagePayload = null;
+        const { readable, writable } = new TransformStream({
+          transform(chunk, controller) {
+            controller.enqueue(chunk);
+            buffer += decoder.decode(chunk, { stream: true });
+            let nl = buffer.indexOf("\n");
+            while (nl >= 0) {
+              const line = buffer.slice(0, nl).trim();
+              buffer = buffer.slice(nl + 1);
+              if (line.startsWith("data: ") && line !== "data: [DONE]") {
+                try {
+                  const parsed = JSON.parse(line.slice(6));
+                  if (parsed && parsed.usage) lastUsagePayload = parsed;
+                } catch {}
+              }
+              nl = buffer.indexOf("\n");
+            }
+          },
+          async flush() {
+            const tokens = extractUsageTokens(lastUsagePayload);
+            if (tokens) {
+              const cost = estimateCostMicroUsd(
+                body.model,
+                tokens.promptTokens,
+                tokens.cachedTokens,
+                tokens.completionTokens
+              );
+              if (cost > 0) {
+                await Promise.all([
+                  kv.put(quotaKeys.dailyKey, String(dailyUsed + cost), {
+                    expirationTtl: DAILY_KV_TTL_SEC,
+                  }),
+                  kv.put(quotaKeys.monthlyKey, String(monthlyUsed + cost), {
+                    expirationTtl: MONTHLY_KV_TTL_SEC,
+                  }),
+                ]);
+              }
+            }
+          },
+        });
+        upstream.body.pipeTo(writable).catch(() => {});
+        return new Response(readable, {
+          status: upstream.status,
+          headers: {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-store",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      }
+      return new Response(upstream.body, {
+        status: upstream.status,
+        headers: {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-store",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
     }
 
     if (kv && quotaKeys && contentType.includes("application/json")) {

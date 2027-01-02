@@ -1,6 +1,7 @@
 # Reference decompilation & archives (never commit)
 Decompiled/
 nfcc-ui-only.zip
+nfcc-ai-*.zip
 
 # Local machine & signing secrets
 local.properties

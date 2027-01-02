@@ -22,7 +22,7 @@ android {
         minSdk = 24 // Lowered from 27 after replacing libnfcc_native.so with pure Kotlin
         targetSdk = 35
         versionCode = 1
-        versionName = "1.0.0 Alpha"
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -75,8 +75,25 @@ android {
         }
     }
 
+    signingConfigs {
+        val ksFile = rootProject.file("keystore.properties")
+        if (ksFile.isFile) {
+            val ksProps = Properties().apply { ksFile.inputStream().use { load(it) } }
+            val storePath = ksProps.getProperty("storeFile")?.trim().orEmpty()
+            if (storePath.isNotEmpty() && file(storePath).isFile) {
+                create("release") {
+                    storeFile = file(storePath)
+                    storePassword = ksProps.getProperty("storePassword")
+                    keyAlias = ksProps.getProperty("keyAlias")
+                    keyPassword = ksProps.getProperty("keyPassword")
+                }
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

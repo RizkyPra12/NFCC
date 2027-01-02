@@ -3,8 +3,11 @@ package com.heimdall.nfcc.core
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Rect
 import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -450,8 +453,7 @@ object MediaCompressor {
         val ratio = maxDim.toFloat() / largest.toFloat()
         val newW = max(1, (w * ratio).roundToInt())
         val newH = max(1, (h * ratio).roundToInt())
-        return NativeMediaBridge.resizeBitmapFast(bitmap, newW, newH)
-            ?: Bitmap.createScaledBitmap(bitmap, newW, newH, true)
+        return scaleBitmapBilinear(bitmap, newW, newH)
     }
 
     private fun centerCropScale(bitmap: Bitmap, size: Int): Bitmap {
@@ -460,17 +462,45 @@ object MediaCompressor {
         val square = min(w, h)
         val xOffset = (w - square) / 2
         val yOffset = (h - square) / 2
-        val cropped = if (w == square && h == square) bitmap else Bitmap.createBitmap(bitmap, xOffset, yOffset, square, square)
-        val nativeScaled = NativeMediaBridge.resizeBitmapFast(cropped, size, size)
-        if (nativeScaled != null) {
-            if (cropped !== bitmap && !cropped.isRecycled) cropped.recycle()
-            return nativeScaled
+        NativeMediaBridge.cropResizeBitmapFast(bitmap, xOffset, yOffset, square, square, size, size)?.let {
+            return it
         }
-        val scale = size.toFloat() / square.toFloat()
-        val matrix = Matrix().apply { postScale(scale, scale) }
-        val fallback = Bitmap.createBitmap(cropped, 0, 0, square, square, matrix, true)
-        if (cropped !== bitmap && fallback !== cropped && !cropped.isRecycled) cropped.recycle()
-        return fallback
+        val cropped = if (w == square && h == square) bitmap else Bitmap.createBitmap(bitmap, xOffset, yOffset, square, square)
+        val scaled = scaleBitmapBilinear(cropped, size, size)
+        if (cropped !== bitmap && scaled !== cropped && !cropped.isRecycled) cropped.recycle()
+        return scaled
+    }
+
+    // Iterative 2x halving before the final pass avoids aliasing when downscaling >2x.
+    internal fun scaleBitmapBilinear(src: Bitmap, dstW: Int, dstH: Int): Bitmap {
+        val targetW = max(1, dstW)
+        val targetH = max(1, dstH)
+        if (src.width == targetW && src.height == targetH) return src
+        NativeMediaBridge.resizeBitmapFast(src, targetW, targetH)?.let { return it }
+
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+        var current = src
+        while (current.width > targetW * 2 || current.height > targetH * 2) {
+            val nextW = max(targetW, current.width / 2)
+            val nextH = max(targetH, current.height / 2)
+            val step = drawBitmapScaled(current, nextW, nextH, paint)
+            if (current !== src && !current.isRecycled) current.recycle()
+            current = step
+        }
+        val finalBitmap = drawBitmapScaled(current, targetW, targetH, paint)
+        if (current !== src && !current.isRecycled) current.recycle()
+        return finalBitmap
+    }
+
+    private fun drawBitmapScaled(src: Bitmap, dstW: Int, dstH: Int, paint: Paint): Bitmap {
+        val out = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
+        Canvas(out).drawBitmap(
+            src,
+            Rect(0, 0, src.width, src.height),
+            Rect(0, 0, dstW, dstH),
+            paint
+        )
+        return out
     }
 
     @Suppress("DEPRECATION")

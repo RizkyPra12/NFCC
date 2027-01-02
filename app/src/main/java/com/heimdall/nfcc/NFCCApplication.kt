@@ -21,6 +21,7 @@ import com.heimdall.nfcc.core.AppMemoryCache
 import com.heimdall.nfcc.core.AppSettingsPrefs
 import com.heimdall.nfcc.core.FirebaseRepository
 import com.heimdall.nfcc.core.ResourceSentinel
+import com.heimdall.nfcc.core.UserDirectoryCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -75,12 +76,17 @@ class NFCCApplication : Application() {
     private fun initNotificationBootstrap() {
         try {
             val auth = FirebaseAuth.getInstance()
-            auth.currentUser?.uid?.let { attachNotificationListeners(it) }
+            auth.currentUser?.uid?.let {
+                UserDirectoryCache.start()
+                attachNotificationListeners(it)
+            }
             val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
                 val uid = firebaseAuth.currentUser?.uid
                 if (uid.isNullOrBlank()) {
+                    UserDirectoryCache.stop()
                     detachNotificationListeners()
                 } else {
+                    UserDirectoryCache.start()
                     attachNotificationListeners(uid)
                 }
             }

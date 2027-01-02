@@ -366,7 +366,8 @@ object AiClient {
         endpointUrl: String = DEFAULT_PROXY_URL,
         authTokenProvider: suspend () -> String = { getFirebaseIdToken() },
         attachments: List<MediaAttachment> = emptyList(),
-        history: List<ChatTurn> = emptyList()
+        history: List<ChatTurn> = emptyList(),
+        onDelta: ((String) -> Unit)? = null
     ): CompletionResult = withContext(Dispatchers.IO) {
         val bearerToken = authTokenProvider()
         require(bearerToken.isNotBlank()) { "AI authorization token is empty" }
@@ -408,12 +409,13 @@ object AiClient {
             }
         }
 
+        val wantStream = onDelta != null
         val body = JSONObject().apply {
             put("model", model.modelId)
             put("messages", messages)
             put("max_tokens", maxTokens)
             put("temperature", model.temperature)
-            put("stream", false)
+            put("stream", wantStream)
         }
 
         val targetUrl = URL(endpointUrl)
@@ -445,7 +447,89 @@ object AiClient {
             conn.outputStream.use { it.write(bodyBytes) }
 
             val code = conn.responseCode
+            val contentType = conn.contentType.orEmpty().lowercase()
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+
+            if (code !in 200..299) {
+                val errBody = readBoundedText(stream, 64 * 1024)
+                AppLogger.netIn(
+                    "AiClient",
+                    "POST",
+                    endpointUrl,
+                    code,
+                    bytes = errBody.length.toLong(),
+                    ms = System.currentTimeMillis() - t0,
+                    detail = errBody.take(160)
+                )
+                throw HttpException(code, errBody.take(300))
+            }
+
+            if (wantStream && contentType.contains("text/event-stream") && stream != null) {
+                val rawContent = StringBuilder()
+                var lastUsageObj: JSONObject? = null
+                var lastRootObj: JSONObject? = null
+                var totalBytes = 0L
+                stream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        totalBytes += line.length + 1
+                        if (totalBytes > MAX_CHAT_RESPONSE_BYTES) break
+                        val trimmed = line.trim()
+                        if (!trimmed.startsWith("data:")) continue
+                        val payload = trimmed.removePrefix("data:").trim()
+                        if (payload == "[DONE]" || payload.isEmpty()) break
+                        val obj = runCatching { JSONObject(payload) }.getOrNull() ?: continue
+                        lastRootObj = obj
+                        obj.optJSONObject("usage")?.let { lastUsageObj = it }
+                        val delta = obj.optJSONArray("choices")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("delta")
+                            ?.optString("content", "")
+                            .orEmpty()
+                        if (delta.isNotEmpty()) {
+                            rawContent.append(delta)
+                            val visible = stripThinkingTags(rawContent.toString())
+                            if (visible.isNotEmpty()) onDelta?.invoke(visible)
+                        }
+                    }
+                }
+                val cleaned = stripThinkingTags(rawContent.toString())
+                AppLogger.netIn(
+                    "AiClient",
+                    "POST",
+                    endpointUrl,
+                    code,
+                    bytes = totalBytes,
+                    ms = System.currentTimeMillis() - t0,
+                    detail = "stream model=${model.modelId}"
+                )
+                val reportedCost = lastRootObj?.let { extractReportedCostMicroUsd(it, lastUsageObj) } ?: -1L
+                val promptTokens = lastUsageObj?.optLong("prompt_tokens", 0L)?.takeIf { it > 0L }
+                    ?: ((systemPrompt.length + userPrompt.length) / 4L).coerceAtLeast(16L)
+                val completionTokens = lastUsageObj?.optLong("completion_tokens", 0L)?.takeIf { it > 0L }
+                    ?: (cleaned.length / 4L).coerceAtLeast(1L)
+                val totalTokens = lastUsageObj?.optLong("total_tokens", 0L)?.takeIf { it > 0L }
+                    ?: (promptTokens + completionTokens)
+                val cachedTokens = lastUsageObj?.optJSONObject("prompt_tokens_details")
+                    ?.optLong("cached_tokens", 0L) ?: 0L
+                val costMicroUsd = if (reportedCost > 0L) {
+                    Math.rint(reportedCost * AiModel.PROFIT_MARGIN_MULTIPLIER).toLong().coerceAtLeast(1L)
+                } else {
+                    model.estimateCostMicroUsd(promptTokens, cachedTokens, completionTokens)
+                }
+                return@withContext CompletionResult(
+                    content = cleaned,
+                    usage = AiUsageStats(
+                        promptTokens = promptTokens,
+                        completionTokens = completionTokens,
+                        totalTokens = totalTokens,
+                        costMicroUsd = costMicroUsd,
+                        cachedTokens = cachedTokens,
+                        modelId = model.modelId
+                    )
+                )
+            }
+
             val rawResponse = readBoundedText(stream, MAX_CHAT_RESPONSE_BYTES)
             AppLogger.netIn(
                 "AiClient",
@@ -454,12 +538,8 @@ object AiClient {
                 code,
                 bytes = rawResponse.length.toLong(),
                 ms = System.currentTimeMillis() - t0,
-                detail = if (code !in 200..299) rawResponse.take(160) else "model=${model.modelId}"
+                detail = "model=${model.modelId}"
             )
-
-            if (code !in 200..299) {
-                throw HttpException(code, rawResponse.take(300))
-            }
 
             val root = JSONObject(rawResponse)
             val contentRaw = root.optJSONArray("choices")
@@ -468,6 +548,7 @@ object AiClient {
                 ?.optString("content", "")
                 .orEmpty()
             val cleaned = stripThinkingTags(contentRaw)
+            if (cleaned.isNotEmpty()) onDelta?.invoke(cleaned)
 
             val usageObj = root.optJSONObject("usage")
             val reportedCost = extractReportedCostMicroUsd(root, usageObj)

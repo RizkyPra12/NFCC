@@ -75,6 +75,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.heimdall.nfcc.core.AppSettingsPrefs
+import com.heimdall.nfcc.core.UserDirectoryCache
+import com.heimdall.nfcc.core.UserProfileLite
 import com.heimdall.nfcc.model.Chat
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -92,6 +94,7 @@ fun ChatsListScreen(
 ) {
     val context = LocalContext.current
     val chatMetaVersion by AppSettingsPrefs.chatMetaVersion.collectAsState()
+    val userProfiles by UserDirectoryCache.profilesByUid.collectAsState()
     val hideMessagePreview = remember(uid) {
         context.getSharedPreferences(AppSettingsPrefs.PREFS_NAME, Context.MODE_PRIVATE)
             .getBoolean("key_hide_message_preview", false)
@@ -261,15 +264,20 @@ fun ChatsListScreen(
                                 val isUnread = chat.timestamp > lastReadAt &&
                                     chat.lastSenderUid != uid &&
                                     !chat.isSelfChat
+                                val resolvedAvatarUrl = userProfiles[chat.recipientUid]?.let { p ->
+                                    p.avatarThumbUrl?.takeIf { it.isNotBlank() }
+                                        ?: p.avatarUrl?.takeIf { it.isNotBlank() }
+                                } ?: avatarUrlByUid[chat.recipientUid]
                                 Column(modifier = Modifier.animateItem()) {
                                     ExpressiveConversationCard(
                                         chat = chat,
                                         currentUid = uid,
                                         hidePreview = hideMessagePreview,
+                                        userProfiles = userProfiles,
                                         isPinned = isPinned,
                                         isMuted = isMuted,
                                         isUnread = isUnread,
-                                        avatarUrl = avatarUrlByUid[chat.recipientUid],
+                                        avatarUrl = resolvedAvatarUrl,
                                         onClick = { onOpenChat(chat) },
                                         onLongClick = { actionTargetChat = chat }
                                     )
@@ -321,7 +329,9 @@ fun ChatsListScreen(
     actionTargetChat?.let { target ->
         val isPinned = target.chatId in pinnedChatIds
         val isMuted = target.chatId in mutedChatIds
-        val targetTitle = remember(target, context) { chatDisplayTitle(target, context) }
+        val targetTitle = remember(target, context, userProfiles) {
+            resolveChatRowTitle(target, context, userProfiles)
+        }
         ModalBottomSheet(
             onDismissRequest = { actionTargetChat = null },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -611,6 +621,22 @@ private fun HeimdallAiDirectRow(
     )
 }
 
+private fun resolveChatRowTitle(
+    chat: Chat,
+    context: Context,
+    userProfiles: Map<String, UserProfileLite>
+): String {
+    if (!chat.isGroup && !chat.isSelfChat && chat.recipientUid.isNotBlank()) {
+        val nick = AppSettingsPrefs.getCustomNickname(context, chat.recipientUid)
+        if (!nick.isNullOrBlank()) return nick
+        val liveUsername = userProfiles[chat.recipientUid]?.username?.trim()
+        if (!liveUsername.isNullOrBlank()) {
+            return if (liveUsername.startsWith("@")) liveUsername else "@$liveUsername"
+        }
+    }
+    return chatDisplayTitle(chat, context)
+}
+
 @Composable
 private fun ExpressiveConversationCard(
     chat: Chat,
@@ -618,6 +644,7 @@ private fun ExpressiveConversationCard(
     hidePreview: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    userProfiles: Map<String, UserProfileLite> = emptyMap(),
     isPinned: Boolean = false,
     isMuted: Boolean = false,
     isUnread: Boolean = false,
@@ -626,14 +653,23 @@ private fun ExpressiveConversationCard(
 ) {
     val context = LocalContext.current
 
-    val title = remember(chat, context) { chatDisplayTitle(chat, context) }
+    val title = remember(chat, context, userProfiles) { resolveChatRowTitle(chat, context, userProfiles) }
     val timeText = remember(chat.timestamp) { formatConversationTimestamp(chat.timestamp) }
-    val previewText = remember(chat.message, chat.lastSenderUid, currentUid, hidePreview, chat.isSelfChat) {
+    val lastSenderName = remember(chat.lastSenderUid, userProfiles) {
+        if (chat.lastSenderUid.isBlank()) {
+            ""
+        } else {
+            userProfiles[chat.lastSenderUid]?.username?.takeIf { it.isNotBlank() }
+                ?: UserDirectoryCache.displayName(chat.lastSenderUid)
+        }
+    }
+    val previewText = remember(chat.message, chat.lastSenderUid, lastSenderName, currentUid, hidePreview, chat.isSelfChat, chat.isGroup) {
         when {
             chat.isSelfChat && (chat.message.isBlank() || chat.message.equals("Catatan tersimpan", ignoreCase = true)) -> null
             hidePreview && chat.message.isNotBlank() -> "Pesan tersembunyi"
             chat.message.isBlank() -> "Ketuk untuk membuka chat"
             chat.lastSenderUid == currentUid && !chat.isSelfChat -> "Kamu: ${chat.message}"
+            chat.isGroup && lastSenderName.isNotBlank() -> "$lastSenderName: ${chat.message}"
             else -> chat.message
         }
     }

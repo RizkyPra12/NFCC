@@ -29,10 +29,10 @@ object WebSearchClient {
         PRIVATE_CODE
     }
 
-    private const val CONNECT_TIMEOUT_MS = 4_500
-    private const val READ_TIMEOUT_MS = 5_000
-    private const val MAX_HTML_BYTES = 96 * 1024
-    private const val MAX_CONTEXT_CHARS = 2_400
+    private const val CONNECT_TIMEOUT_MS = 5_000
+    private const val READ_TIMEOUT_MS = 6_000
+    private const val MAX_HTML_BYTES = 128 * 1024
+    private const val MAX_CONTEXT_CHARS = 2_800
 
     private val CREDIBLE_EXACT_DOMAINS = setOf(
         "wikipedia.org",
@@ -89,6 +89,10 @@ object WebSearchClient {
             RegexOption.IGNORE_CASE
         )
     }
+    private val RSS_ITEM_REGEX = Regex("""<item>([\s\S]*?)</item>""", RegexOption.IGNORE_CASE)
+    private val RSS_TITLE_REGEX = Regex("""<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?</title>""", RegexOption.IGNORE_CASE)
+    private val RSS_PUBDATE_REGEX = Regex("""<pubDate>([\s\S]*?)</pubDate>""", RegexOption.IGNORE_CASE)
+    private val RSS_SOURCE_REGEX = Regex("""<source(?:\s+url="([^"]*)")?[^>]*>([\s\S]*?)</source>""", RegexOption.IGNORE_CASE)
     private val DDG_LINK_REGEX = Regex(
         """class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)</a>""",
         RegexOption.IGNORE_CASE
@@ -162,10 +166,12 @@ object WebSearchClient {
         } else {
             query
         }
+        val newsDeferred = async(Dispatchers.IO) { fetchGoogleNewsRss(query, credibleOnly) }
         val ddgDeferred = async(Dispatchers.IO) { fetchDuckDuckGo(ddgQuery, credibleOnly) }
         val wikiDeferred = async(Dispatchers.IO) { fetchWikipedia(query) }
 
         val combined = buildList {
+            addAll(newsDeferred.await())
             addAll(ddgDeferred.await())
             addAll(wikiDeferred.await())
         }.distinctBy { it.lowercase().take(48) }
@@ -178,6 +184,41 @@ object WebSearchClient {
         }
         sb.toString()
     }
+
+    private fun fetchGoogleNewsRss(query: String, credibleOnly: Boolean): List<String> {
+        val idNews = fetchGoogleNewsLocale(query, "id", "ID", "ID:id", credibleOnly)
+        if (idNews.isNotEmpty()) return idNews
+        return fetchGoogleNewsLocale(query, "en-US", "US", "US:en", credibleOnly)
+    }
+
+    private fun fetchGoogleNewsLocale(
+        query: String,
+        hl: String,
+        gl: String,
+        ceid: String,
+        credibleOnly: Boolean
+    ): List<String> = runCatching {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val url = "https://news.google.com/rss/search?q=$encoded&hl=$hl&gl=$gl&ceid=$ceid"
+        val xml = httpGetBounded(url, MAX_HTML_BYTES) ?: return@runCatching emptyList()
+        buildList {
+            for (match in RSS_ITEM_REGEX.findAll(xml)) {
+                if (size >= 5) break
+                val item = match.groupValues[1]
+                val title = RSS_TITLE_REGEX.find(item)?.groupValues?.get(1)?.let(::stripHtml)?.take(140).orEmpty()
+                if (title.isBlank()) continue
+                val pubDate = RSS_PUBDATE_REGEX.find(item)?.groupValues?.get(1)?.let(::stripHtml)?.take(25).orEmpty()
+                val srcMatch = RSS_SOURCE_REGEX.find(item)
+                val srcUrl = srcMatch?.groupValues?.get(1).orEmpty()
+                val srcName = srcMatch?.groupValues?.get(2)?.let(::stripHtml).orEmpty()
+                val domain = extractHost(srcUrl)
+                if (credibleOnly && !isCredibleHost(domain)) continue
+                val tag = domain.ifBlank { srcName.ifBlank { "news" } }
+                val datePart = if (pubDate.isNotBlank()) " ($pubDate)" else ""
+                add("- [$tag]$datePart $title")
+            }
+        }
+    }.getOrDefault(emptyList())
 
     private fun fetchDuckDuckGo(query: String, credibleOnly: Boolean): List<String> = runCatching {
         val encoded = URLEncoder.encode(query, "UTF-8")
@@ -232,7 +273,7 @@ object WebSearchClient {
             rawUrl = rawUrl,
             maxBytes = maxBytes,
             headers = mapOf(
-                "User-Agent" to "Mozilla/5.0 (Linux; Android 14) NFCC/1.0",
+                "User-Agent" to "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
                 "Accept-Language" to "id-ID,id;q=0.9,en;q=0.8"
             ),
             connectTimeoutMs = CONNECT_TIMEOUT_MS,

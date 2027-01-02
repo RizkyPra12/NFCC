@@ -102,6 +102,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -146,6 +147,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -215,6 +217,7 @@ import com.google.firebase.database.ValueEventListener
 import androidx.compose.ui.graphics.luminance
 import com.heimdall.nfcc.core.AiClient
 import com.heimdall.nfcc.core.AiContextBuilder
+import com.heimdall.nfcc.core.AiGenerationManager
 import com.heimdall.nfcc.core.AppLockManager
 import com.heimdall.nfcc.core.AppLogger
 import com.heimdall.nfcc.core.AppMemoryCache
@@ -228,6 +231,7 @@ import com.heimdall.nfcc.core.UploadStage
 import com.heimdall.nfcc.core.MediaImageLoader
 import com.heimdall.nfcc.core.NetworkSecurityHelper
 import com.heimdall.nfcc.core.SanctionsManager
+import com.heimdall.nfcc.core.UserDirectoryCache
 import com.heimdall.nfcc.core.WebSearchClient
 import com.heimdall.nfcc.security.NativeRustBridge
 import com.heimdall.nfcc.model.AiModel
@@ -702,6 +706,25 @@ fun ChatThreadScreen(
     var peerOnline by remember(chat.chatId) { mutableStateOf(chat.isOnline) }
     var peerLastSeen by remember(chat.chatId) { mutableStateOf(0L) }
     var peerAvatarUrl by remember(chat.chatId) { mutableStateOf<String?>(null) }
+    val userProfiles by UserDirectoryCache.profilesByUid.collectAsState()
+    val peerProfile = if (!chat.isSelfChat && !chat.isGroup && chat.recipientUid.isNotBlank()) {
+        userProfiles[chat.recipientUid]
+    } else null
+    val resolvedPeerAvatarUrl = peerProfile?.let { p ->
+        p.avatarThumbUrl?.takeIf { it.isNotBlank() } ?: p.avatarUrl?.takeIf { it.isNotBlank() }
+    } ?: peerAvatarUrl
+    fun resolveUserName(uid: String?, fallback: String): String {
+        if (uid.isNullOrBlank()) return fallback
+        if (uid.startsWith("bot_heimdall")) {
+            return UserDirectoryCache.displayName(uid, fallback)
+        }
+        return userProfiles[uid]?.username?.takeIf { it.isNotBlank() } ?: fallback
+    }
+    fun resolveUserAvatar(uid: String?): String? {
+        if (uid.isNullOrBlank()) return null
+        val p = userProfiles[uid] ?: return null
+        return p.avatarThumbUrl?.takeIf { it.isNotBlank() } ?: p.avatarUrl?.takeIf { it.isNotBlank() }
+    }
     var peerTyping by remember(chat.chatId) { mutableStateOf(false) }
     var typingUsersCount by remember(chat.chatId) { mutableStateOf(0) }
     var lastSendElapsedMs by remember(chat.chatId) { mutableStateOf(0L) }
@@ -713,10 +736,12 @@ fun ChatThreadScreen(
     val isMultiSelectMode = multiSelectIds.isNotEmpty()
 
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
-    var aiThinkingModel by remember(chat.chatId) { mutableStateOf<AiModel?>(null) }
-    var aiThinkingStatus by remember(chat.chatId) { mutableStateOf<String?>(null) }
+    val activeAiJobs by AiGenerationManager.activeJobsByChat.collectAsState()
+    val activeAiJob = activeAiJobs[chat.chatId]
+    val aiThinkingModel = activeAiJob?.model
+    val aiThinkingStatus = activeAiJob?.statusText
+    val aiApiOnline by AiGenerationManager.isApiOnline.collectAsState()
     var selectedAiModel by remember(chat.chatId) { mutableStateOf<AiModel?>(null) }
-    var aiApiOnline by remember(chat.chatId) { mutableStateOf(true) }
     val isDirectAiChat = chat.recipientUid == "bot_heimdall"
     var isBlocked by remember(chat.recipientUid) {
         mutableStateOf(!chat.isSelfChat && !chat.isGroup && AppSettingsPrefs.isUserBlocked(context, chat.recipientUid))
@@ -728,7 +753,7 @@ fun ChatThreadScreen(
     val pendingLocalBitmaps = remember(chat.chatId) { mutableStateMapOf<String, ImageBitmap>() }
     var showGifSheet by remember { mutableStateOf(false) }
     var gifSearchQuery by remember { mutableStateOf("") }
-    var groupMemberUsernames by remember(chat.chatId) { mutableStateOf<List<String>>(emptyList()) }
+    var groupMemberPairs by remember(chat.chatId) { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
 
     var forwardingMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var forwardTargets by remember { mutableStateOf<List<Chat>>(emptyList()) }
@@ -771,128 +796,28 @@ fun ChatThreadScreen(
         }
 
         val rawPrompt = if (autoSelect) userText.trim() else stripAiMention(userText, resolvedModel)
-        val (commandMode, cmdPrompt) = WebSearchClient.parseCommand(rawPrompt, isDirectAiChat)
-        val prompt = cmdPrompt.ifBlank { rawPrompt }
+        val rootPrefix = FirebaseRepository.rootRef.toString().trimEnd('/')
+        val relThreadPath = customMessagesRefPath?.takeIf { it.isNotBlank() }
+            ?: threadMsgRef.toString().removePrefix(rootPrefix).trimStart('/')
 
-        aiThinkingModel = resolvedModel
-        aiThinkingStatus = null
-        scope.launch {
-            try {
-                val webContext = when {
-                    commandMode == WebSearchClient.CommandMode.FACT_CHECK -> {
-                        aiThinkingStatus = "Cek sumber kredibel..."
-                        WebSearchClient.searchContext(
-                            rawQuery = cmdPrompt.ifBlank { repliedContext.orEmpty() },
-                            credibleOnly = true
-                        )
-                    }
-                    WebSearchClient.shouldSearchWeb(cmdPrompt, resolvedModel, commandMode) -> {
-                        aiThinkingStatus = "Nyari di web..."
-                        WebSearchClient.searchContext(
-                            rawQuery = cmdPrompt.ifBlank { prompt },
-                            credibleOnly = false
-                        )
-                    }
-                    else -> ""
-                }
-                aiThinkingStatus = null
-
-                val dynamicContext = AiContextBuilder.buildSystemContext(
-                    context = context,
-                    chat = chat,
-                    peerDisplayTitle = chat.groupName.ifBlank { chat.recipientUsername.ifBlank { chat.sender } },
-                    senderUsername = myUsername,
-                    activeTier = currentActiveTier,
-                    isDirectAiChat = isDirectAiChat,
-                    commandMode = commandMode,
-                    webContext = webContext,
-                    repliedContext = repliedContext
-                )
-                val systemPrompt = "${resolvedModel.systemPrompt}\n\n$dynamicContext"
-                val historyTurns = AiContextBuilder.buildHistoryTurns(
-                    messages = messages,
-                    excludeMsgId = userMsgId,
-                    isDirectAiChat = isDirectAiChat
-                )
-
-                val result = AiClient.chatCompletion(
-                    model = resolvedModel,
-                    systemPrompt = systemPrompt,
-                    userPrompt = prompt,
-                    attachments = attachments,
-                    history = historyTurns
-                )
-                aiApiOnline = true
-                recordAiSpendToLedger(context, result.usage.costMicroUsd)
-                if (myUid.isNotBlank() && result.usage.costMicroUsd > 0L) {
-                    FirebaseRepository.syncAiUsage(myUid, result.usage.costMicroUsd)
-                }
-
-                val msgRef = threadMsgRef
-                val newRef = msgRef.push()
-                val aiMsgId = newRef.key ?: "ai_${System.currentTimeMillis()}"
-                val nowTs = FirebaseRepository.serverNowMs()
-                val aiText = result.content.ifBlank { "(Tidak ada respons dari AI)" }
-                val aiMessage = ChatMessage(
-                    messageId = aiMsgId,
-                    senderId = resolvedModel.botUid,
-                    senderUsername = resolvedModel.displayName,
-                    text = aiText,
-                    timestamp = nowTs,
-                    isNote = chat.isSelfChat,
-                    status = "SENT",
-                    repliedToMessageId = userMsgId,
-                    repliedToMessageText = userText,
-                    repliedToSenderId = myUid,
-                    repliedToSenderName = myUsername
-                )
-                if (messages.none { it.messageId == aiMsgId }) {
-                    val updated = (messages + aiMessage).sortedBy { it.timestamp }
-                    messages = updated
-                    AppMemoryCache.messagesByChat[chat.chatId] = updated
-                }
-                val aiPayload = mapOf(
-                    "messageId" to aiMsgId,
-                    "senderId" to resolvedModel.botUid,
-                    "senderUsername" to resolvedModel.displayName,
-                    "text" to aiText,
-                    "timestamp" to nowTs,
-                    "isNote" to chat.isSelfChat,
-                    "status" to "SENT",
-                    "repliedToMessageId" to userMsgId,
-                    "repliedToMessageText" to userText,
-                    "repliedToSenderId" to myUid,
-                    "repliedToSenderName" to myUsername
-                )
-                newRef.setValue(aiPayload).addOnFailureListener { err ->
-                    Toast.makeText(
-                        context,
-                        "Gagal menyimpan balasan AI: ${err.localizedMessage}",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-                if (!hasCustomPath) {
-                    updateChatPreviewInRtdb(
-                        chat = chat,
-                        myUid = myUid,
-                        myUsername = resolvedModel.displayName,
-                        previewText = aiText.take(120),
-                        timestamp = nowTs,
-                        lastSenderUid = resolvedModel.botUid
-                    )
-                }
-            } catch (e: Exception) {
-                aiApiOnline = false
-                Toast.makeText(
-                    context,
-                    "Gagal menghubungi ${resolvedModel.displayName}: ${e.localizedMessage ?: "Terjadi kesalahan"}",
-                    Toast.LENGTH_LONG
-                ).show()
-            } finally {
-                aiThinkingModel = null
-                aiThinkingStatus = null
-            }
-        }
+        AiGenerationManager.enqueue(
+            context = context,
+            chat = chat,
+            threadRefPath = relThreadPath,
+            hasCustomPath = hasCustomPath,
+            myUid = myUid,
+            myUsername = myUsername,
+            peerDisplayTitle = chat.groupName.ifBlank { chat.recipientUsername.ifBlank { chat.sender } },
+            model = resolvedModel,
+            activeTier = currentActiveTier,
+            isDirectAiChat = isDirectAiChat,
+            userMsgId = userMsgId,
+            userText = userText,
+            rawPrompt = rawPrompt,
+            recentMessages = messages,
+            attachments = attachments,
+            repliedContext = repliedContext
+        )
     }
 
     fun uploadEditedMedia(edited: EditedMediaPayload) {
@@ -942,11 +867,12 @@ fun ChatThreadScreen(
     val customNickname = remember(chat.recipientUid) {
         if (!chat.isSelfChat && !chat.isGroup) AppSettingsPrefs.getCustomNickname(context, chat.recipientUid) else null
     }
-    val displayTitle = remember(chat, customNickname) {
+    val displayTitle = remember(chat, customNickname, peerProfile?.username) {
         when {
             chat.isSelfChat -> "Catatan Pribadi"
             chat.isGroup -> chat.groupName.ifBlank { "Grup" }
             !customNickname.isNullOrBlank() -> customNickname
+            !peerProfile?.username.isNullOrBlank() -> peerProfile!!.username
             chat.recipientUsername.isNotBlank() -> chat.recipientUsername
             chat.sender.isNotBlank() -> chat.sender
             else -> "Percakapan"
@@ -981,11 +907,23 @@ fun ChatThreadScreen(
         }
     }
 
-    val allMemberUsernames = remember(chat, groupMemberUsernames) {
+    val allMemberUsernames = remember(chat, groupMemberPairs, userProfiles, myUid, myUsername) {
         when {
-            chat.isGroup -> groupMemberUsernames
-            !chat.isSelfChat && chat.recipientUsername.isNotBlank() && chat.recipientUid != "bot_heimdall" ->
-                listOf(chat.recipientUsername.removePrefix("@"))
+            chat.isGroup -> groupMemberPairs
+                .filterNot { (memberUid, _) -> memberUid == myUid }
+                .mapNotNull { (memberUid, fallbackName) ->
+                    val live = userProfiles[memberUid]?.username?.trim()?.removePrefix("@")
+                        ?.takeIf { it.isNotBlank() }
+                        ?: fallbackName.trim().removePrefix("@")
+                    live.takeIf { it.isNotBlank() && !it.equals(myUsername, ignoreCase = true) }
+                }
+                .distinct()
+            !chat.isSelfChat && chat.recipientUid != "bot_heimdall" -> {
+                val peerName = userProfiles[chat.recipientUid]?.username?.trim()?.removePrefix("@")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: chat.recipientUsername.trim().removePrefix("@")
+                if (peerName.isNotBlank()) listOf(peerName) else emptyList()
+            }
             else -> emptyList()
         }
     }
@@ -1214,10 +1152,12 @@ fun ChatThreadScreen(
         if (membersNodeRef != null) {
             val listener = object : ValueEventListener {
                 override fun onDataChange(snapshot: DataSnapshot) {
-                    val names = snapshot.children.mapNotNull { child ->
-                        child.getValue(String::class.java)?.trim()?.removePrefix("@")?.takeIf { it.isNotBlank() }
-                    }.distinct().filterNot { it.equals(myUsername, ignoreCase = true) }
-                    groupMemberUsernames = names
+                    val pairs = snapshot.children.mapNotNull { child ->
+                        val memberUid = child.key?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                        val storedName = child.getValue(String::class.java)?.trim()?.removePrefix("@").orEmpty()
+                        memberUid to storedName
+                    }
+                    groupMemberPairs = pairs
                 }
 
                 override fun onCancelled(error: DatabaseError) = Unit
@@ -1315,7 +1255,7 @@ fun ChatThreadScreen(
     LaunchedEffect(isNearBottom) {
         if (isNearBottom) unreadIncomingCount = 0
     }
-    LaunchedEffect(visibleMessages.size, activeUploadTasks.size, aiThinkingModel) {
+    LaunchedEffect(visibleMessages.size, activeUploadTasks.size, aiThinkingModel, activeAiJob?.partialText?.length) {
         val targetIndex = visibleMessages.size + activeUploadTasks.size + (if (aiThinkingModel != null) 1 else 0) - 1
         if (targetIndex < 0) return@LaunchedEffect
         val newest = visibleMessages.lastOrNull()
@@ -1390,7 +1330,10 @@ fun ChatThreadScreen(
                 put("repliedToSenderId", reply.senderId)
                 put(
                     "repliedToSenderName",
-                    reply.senderUsername.ifBlank { if (reply.senderId == myUid) myUsername else displayTitle }
+                    resolveUserName(
+                        reply.senderId,
+                        reply.senderUsername.ifBlank { if (reply.senderId == myUid) myUsername else displayTitle }
+                    )
                 )
             }
         }
@@ -1439,7 +1382,7 @@ fun ChatThreadScreen(
             val targetModel = explicitModel ?: repliedAiModel ?: selectedAiModel ?: AiModel.STANDARD
             val autoSelect = (explicitModel == null && repliedAiModel == null && selectedAiModel == null)
             val repliedContext = reply?.takeIf { it.text.isNotBlank() }?.let {
-                "Membalas ${it.senderUsername.ifBlank { displayTitle }}: ${it.text.take(600)}"
+                "Membalas ${resolveUserName(it.senderId, it.senderUsername.ifBlank { displayTitle })}: ${it.text.take(600)}"
             }
             val repliedMediaUrl = reply?.mediaUrl?.takeIf { it.isNotBlank() }
             val repliedMediaType = reply?.mediaType?.uppercase()
@@ -1872,8 +1815,8 @@ fun ChatThreadScreen(
                                                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                                     modifier = Modifier.size(20.dp)
                                                 )
-                                                !peerAvatarUrl.isNullOrBlank() -> NetworkAvatarImage(
-                                                    url = peerAvatarUrl!!,
+                                                !resolvedPeerAvatarUrl.isNullOrBlank() -> NetworkAvatarImage(
+                                                    url = resolvedPeerAvatarUrl,
                                                     contentDescription = displayTitle,
                                                     modifier = Modifier
                                                         .size(40.dp)
@@ -2123,7 +2066,11 @@ fun ChatThreadScreen(
                         val previewTitle = if (isEdit) {
                             "Mengedit pesan"
                         } else {
-                            "Membalas ${replyingTo?.senderUsername?.ifBlank { displayTitle }.orEmpty()}"
+                            val r = replyingTo
+                            val name = if (r != null) {
+                                resolveUserName(r.senderId, r.senderUsername.ifBlank { displayTitle })
+                            } else ""
+                            "Membalas $name"
                         }
                         val previewBody = if (isEdit) editingMessage?.text.orEmpty() else replyingTo?.text.orEmpty()
 
@@ -2312,21 +2259,62 @@ fun ChatThreadScreen(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(0.dp)
                     ) {
                         itemsIndexed(
                             items = visibleMessages,
                             key = { _, msg -> msg.messageId }
                         ) { index, msg ->
                             val prevMsg = visibleMessages.getOrNull(index - 1)
+                            val nextMsg = visibleMessages.getOrNull(index + 1)
                             val showDateDivider = prevMsg == null || isDifferentCalendarDay(prevMsg.timestamp, msg.timestamp)
+                            val burstGapMs = 180_000L
+                            val isFirstInBurst = prevMsg == null ||
+                                prevMsg.isSystemEvent ||
+                                showDateDivider ||
+                                prevMsg.senderId != msg.senderId ||
+                                (msg.timestamp - prevMsg.timestamp) > burstGapMs
+                            val isLastInBurst = nextMsg == null ||
+                                nextMsg.isSystemEvent ||
+                                isDifferentCalendarDay(msg.timestamp, nextMsg.timestamp) ||
+                                nextMsg.senderId != msg.senderId ||
+                                (nextMsg.timestamp - msg.timestamp) > burstGapMs
                             val aiModel = AiModel.entries.firstOrNull { it.botUid == msg.senderId }
                             val isMine = msg.senderId == myUid
                             val isSelected = msg.messageId in multiSelectIds
+                            val resolvedSenderName = resolveUserName(msg.senderId, msg.senderUsername)
+                            val resolvedReplySenderName = resolveUserName(
+                                msg.repliedToSenderId,
+                                msg.repliedToSenderName.orEmpty()
+                            )
+                            val senderAvatarUrl = resolveUserAvatar(msg.senderId)
+                            val isAiSender = msg.senderId.startsWith("bot_heimdall")
+                            val onSenderClick: (() -> Unit)? = if (!isMine && !isAiSender && msg.senderId.isNotBlank()) {
+                                {
+                                    val senderChat = if (!chat.isGroup && msg.senderId == chat.recipientUid) {
+                                        chat
+                                    } else {
+                                        Chat(
+                                            chatId = dmChatIdFor(myUid, msg.senderId),
+                                            sender = resolvedSenderName.ifBlank { msg.senderId.take(8) },
+                                            recipientUid = msg.senderId,
+                                            recipientUsername = resolvedSenderName,
+                                            isGroup = false,
+                                            isSelfChat = false
+                                        )
+                                    }
+                                    onOpenContactInfo(senderChat)
+                                }
+                            } else null
 
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .padding(
+                                        top = if (index == 0 || showDateDivider) 0.dp
+                                        else if (isFirstInBurst) 8.dp
+                                        else 2.dp
+                                    )
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(
                                         if (isSelected) {
@@ -2417,8 +2405,14 @@ fun ChatThreadScreen(
                                                     ExpressiveMessageBubble(
                                                         message = msg,
                                                         isMine = isMine,
-                                                        showSenderName = chat.isGroup && !isMine && prevMsg?.senderId != msg.senderId,
+                                                        showSenderName = chat.isGroup && !isMine && isFirstInBurst,
                                                         myUid = myUid,
+                                                        isFirstInBurst = isFirstInBurst,
+                                                        isLastInBurst = isLastInBurst,
+                                                        senderAvatarUrl = senderAvatarUrl,
+                                                        resolvedSenderName = resolvedSenderName,
+                                                        resolvedRepliedToSenderName = resolvedReplySenderName,
+                                                        onSenderClick = onSenderClick,
                                                         onClick = {
                                                             if (isMultiSelectMode) toggleMultiSelect(msg.messageId)
                                                         },
@@ -2460,7 +2454,9 @@ fun ChatThreadScreen(
                                 mediaCaption = task.caption.ifBlank { null }
                             )
                             Column(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp),
                                 horizontalAlignment = Alignment.End,
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
@@ -2548,15 +2544,82 @@ fun ChatThreadScreen(
                             }
                         }
 
-                        if (aiThinkingModel != null) {
+                        if (activeAiJob != null) {
                             item(key = "ai_thinking_indicator") {
-                                AiThinkingIndicatorCard(
-                                    model = aiThinkingModel!!,
-                                    statusOverride = aiThinkingStatus,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 4.dp)
-                                )
+                                if (activeAiJob.partialText.isNotBlank()) {
+                                    val palette = aiCardPaletteFor(activeAiJob.model, isDarkScheme(MaterialTheme.colorScheme.surface))
+                                    Surface(
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = palette.container,
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.92f)
+                                            .padding(top = 4.dp)
+                                    ) {
+                                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.AutoAwesome,
+                                                        contentDescription = null,
+                                                        tint = palette.accent,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text(
+                                                        text = activeAiJob.model.displayName,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = palette.accent
+                                                    )
+                                                }
+                                                IconButton(
+                                                    onClick = { AiGenerationManager.cancel(chat.chatId) },
+                                                    modifier = Modifier.size(28.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Close,
+                                                        contentDescription = "Hentikan AI",
+                                                        tint = palette.accent,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                            Spacer(Modifier.height(6.dp))
+                                            Text(
+                                                text = activeAiJob.partialText,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = palette.content
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        AiThinkingIndicatorCard(
+                                            model = activeAiJob.model,
+                                            statusOverride = activeAiJob.statusText
+                                        )
+                                        IconButton(
+                                            onClick = { AiGenerationManager.cancel(chat.chatId) },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Hentikan AI",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -2737,6 +2800,12 @@ fun ChatThreadScreen(
                                     isMine = isMine,
                                     showSenderName = false,
                                     myUid = myUid,
+                                    senderAvatarUrl = resolveUserAvatar(target.senderId),
+                                    resolvedSenderName = resolveUserName(target.senderId, target.senderUsername),
+                                    resolvedRepliedToSenderName = resolveUserName(
+                                        target.repliedToSenderId,
+                                        target.repliedToSenderName.orEmpty()
+                                    ),
                                     onClick = {},
                                     onLongPress = {},
                                     onLinkClick = {},
@@ -3055,6 +3124,7 @@ fun ChatThreadScreen(
                                             bitmap = thumb!!,
                                             contentDescription = gif.title.ifBlank { "GIF" },
                                             contentScale = ContentScale.Crop,
+                                            filterQuality = FilterQuality.Medium,
                                             modifier = Modifier.fillMaxSize()
                                         )
                                     } else {
@@ -3522,6 +3592,7 @@ internal fun ChatInlineNetworkImage(
             bitmap = bitmap!!,
             contentDescription = contentDescription,
             contentScale = contentScale,
+            filterQuality = FilterQuality.Medium,
             modifier = modifier
         )
     } else {
@@ -3901,6 +3972,63 @@ private fun SwipeToReplyContainer(
     }
 }
 
+@Composable
+private fun SenderAvatarMini(
+    senderId: String,
+    senderName: String,
+    avatarUrl: String?,
+    onClick: (() -> Unit)?
+) {
+    val context = LocalContext.current
+    val isBot = senderId.startsWith("bot_heimdall")
+    val bitmap by produceState<ImageBitmap?>(
+        initialValue = avatarUrl?.takeIf { it.isNotBlank() && !isBot }
+            ?.let { MediaImageLoader.getCachedBitmap(it, maxDim = 128) },
+        key1 = avatarUrl,
+        key2 = isBot
+    ) {
+        if (isBot || avatarUrl.isNullOrBlank()) {
+            value = null
+            return@produceState
+        }
+        value = MediaImageLoader.loadBitmap(context, avatarUrl, maxDim = 128)
+    }
+
+    Box(
+        modifier = Modifier
+            .size(28.dp)
+            .clip(CircleShape)
+            .background(
+                if (isBot) MaterialTheme.colorScheme.tertiaryContainer
+                else MaterialTheme.colorScheme.secondaryContainer
+            )
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+        contentAlignment = Alignment.Center
+    ) {
+        when {
+            isBot -> Icon(
+                imageVector = Icons.Rounded.SmartToy,
+                contentDescription = senderName.ifBlank { "Heimdall AI" },
+                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                modifier = Modifier.size(16.dp)
+            )
+            bitmap != null -> Image(
+                bitmap = bitmap!!,
+                contentDescription = senderName,
+                contentScale = ContentScale.Crop,
+                filterQuality = FilterQuality.Medium,
+                modifier = Modifier.fillMaxSize()
+            )
+            else -> Text(
+                text = singleInitialFor(senderName.ifBlank { "?" }),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ExpressiveMessageBubble(
@@ -3912,17 +4040,36 @@ private fun ExpressiveMessageBubble(
     onLongPress: () -> Unit,
     onLinkClick: (String) -> Unit,
     onReactionClick: (String) -> Unit,
+    isFirstInBurst: Boolean = true,
+    isLastInBurst: Boolean = true,
+    senderAvatarUrl: String? = null,
+    resolvedSenderName: String? = null,
+    resolvedRepliedToSenderName: String? = null,
+    onSenderClick: (() -> Unit)? = null,
     localPreviewBitmap: ImageBitmap? = null,
     onReplyQuoteClick: ((String) -> Unit)? = null,
     highlightQuery: String? = null
 ) {
     var fullScreenImageUrl by remember { mutableStateOf<String?>(null) }
     var playingVideoUrl by remember { mutableStateOf<String?>(null) }
+    val effectiveSenderName = resolvedSenderName?.takeIf { it.isNotBlank() } ?: message.senderUsername
+    val effectiveRepliedSenderName = resolvedRepliedToSenderName?.takeIf { it.isNotBlank() }
+        ?: message.repliedToSenderName.orEmpty()
 
     val bubbleShape = if (isMine) {
-        RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 6.dp)
+        RoundedCornerShape(
+            topStart = 20.dp,
+            topEnd = if (isFirstInBurst) 20.dp else 8.dp,
+            bottomStart = 20.dp,
+            bottomEnd = if (isLastInBurst) 6.dp else 8.dp
+        )
     } else {
-        RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 6.dp, bottomEnd = 22.dp)
+        RoundedCornerShape(
+            topStart = if (isFirstInBurst) 20.dp else 8.dp,
+            topEnd = 20.dp,
+            bottomStart = if (isLastInBurst) 6.dp else 8.dp,
+            bottomEnd = 20.dp
+        )
     }
     val bubbleColor = if (isMine) {
         MaterialTheme.colorScheme.primaryContainer
@@ -3936,92 +4083,114 @@ private fun ExpressiveMessageBubble(
     }
     val metaColor = contentColor.copy(alpha = 0.65f)
 
-    Column(
+    Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
+        verticalAlignment = Alignment.Top
     ) {
-        Surface(
-            shape = bubbleShape,
-            color = bubbleColor,
-            modifier = Modifier
-                .widthIn(min = 76.dp, max = 308.dp)
-                .clip(bubbleShape)
-                .combinedClickable(
-                    onClick = onClick,
-                    onLongClick = onLongPress
+        if (!isMine) {
+            if (isFirstInBurst) {
+                SenderAvatarMini(
+                    senderId = message.senderId,
+                    senderName = effectiveSenderName,
+                    avatarUrl = senderAvatarUrl,
+                    onClick = onSenderClick
                 )
+            } else {
+                Spacer(Modifier.width(28.dp))
+            }
+            Spacer(Modifier.width(8.dp))
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
         ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                if (message.isForwarded) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(bottom = 3.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Forward,
-                            contentDescription = null,
-                            tint = metaColor,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
+            Surface(
+                shape = bubbleShape,
+                color = bubbleColor,
+                modifier = Modifier
+                    .widthIn(min = 76.dp, max = 308.dp)
+                    .clip(bubbleShape)
+                    .combinedClickable(
+                        onClick = onClick,
+                        onLongClick = onLongPress
+                    )
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    if (message.isForwarded) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(bottom = 3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Forward,
+                                contentDescription = null,
+                                tint = metaColor,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Diteruskan",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontStyle = FontStyle.Italic,
+                                color = metaColor
+                            )
+                        }
+                    }
+
+                    if (showSenderName && effectiveSenderName.isNotBlank()) {
                         Text(
-                            text = "Diteruskan",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontStyle = FontStyle.Italic,
-                            color = metaColor
+                            text = effectiveSenderName,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .padding(bottom = 3.dp)
+                                .then(
+                                    if (onSenderClick != null) Modifier.clickable(onClick = onSenderClick)
+                                    else Modifier
+                                )
                         )
                     }
-                }
 
-                if (showSenderName && message.senderUsername.isNotBlank()) {
-                    Text(
-                        text = message.senderUsername,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(bottom = 3.dp)
-                    )
-                }
-
-                // Quoted reply box (clickable -> F2 jump-to-replied)
-                if (!message.repliedToMessageText.isNullOrBlank()) {
-                    val replyId = message.repliedToMessageId
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = contentColor.copy(alpha = 0.08f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 6.dp)
-                            .heightIn(min = 44.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .then(
-                                if (!replyId.isNullOrBlank() && onReplyQuoteClick != null) {
-                                    Modifier
-                                        .semantics { contentDescription = "Lompat ke pesan yang dibalas" }
-                                        .clickable { onReplyQuoteClick(replyId) }
-                                } else Modifier
-                            )
-                    ) {
-                        Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .width(3.dp)
-                                    .height(28.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(MaterialTheme.colorScheme.primary)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Column {
-                                if (!message.repliedToSenderName.isNullOrBlank()) {
-                                    Text(
-                                        text = message.repliedToSenderName,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                    // Quoted reply box (clickable -> F2 jump-to-replied)
+                    if (!message.repliedToMessageText.isNullOrBlank()) {
+                        val replyId = message.repliedToMessageId
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = contentColor.copy(alpha = 0.08f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
+                                .heightIn(min = 44.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .then(
+                                    if (!replyId.isNullOrBlank() && onReplyQuoteClick != null) {
+                                        Modifier
+                                            .semantics { contentDescription = "Lompat ke pesan yang dibalas" }
+                                            .clickable { onReplyQuoteClick(replyId) }
+                                    } else Modifier
+                                )
+                        ) {
+                            Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .height(28.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    if (effectiveRepliedSenderName.isNotBlank()) {
+                                        Text(
+                                            text = effectiveRepliedSenderName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 Text(
                                     text = message.repliedToMessageText,
                                     style = MaterialTheme.typography.bodySmall,
@@ -4145,6 +4314,7 @@ private fun ExpressiveMessageBubble(
                                 bitmap = localPreviewBitmap,
                                 contentDescription = captionText ?: "Foto",
                                 contentScale = ContentScale.Crop,
+                                filterQuality = FilterQuality.Medium,
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else if (!message.mediaUrl.isNullOrBlank()) {
@@ -4221,6 +4391,7 @@ private fun ExpressiveMessageBubble(
                                     bitmap = localPreviewBitmap,
                                     contentDescription = captionText ?: "Video",
                                     contentScale = ContentScale.Crop,
+                                    filterQuality = FilterQuality.Medium,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else if (!message.mediaThumbnailUrl.isNullOrBlank()) {
@@ -4347,6 +4518,7 @@ private fun ExpressiveMessageBubble(
                 onReactionClick = onReactionClick,
                 modifier = Modifier.padding(top = 3.dp)
             )
+        }
         }
     }
 
