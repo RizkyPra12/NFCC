@@ -91,7 +91,12 @@ data class ChatMessage(
     val isPinned: Boolean = false,
     val pinnedBy: String? = null,
     val pinnedAt: Long = 0L,
-    val isForwarded: Boolean = false
+    val isForwarded: Boolean = false,
+    val pollQuestion: String = "",
+    val pollOptions: List<String> = emptyList(),
+    val pollAllowMultiple: Boolean = false,
+    val pollVotes: Map<String, List<Int>> = emptyMap(),
+    val aiSources: List<String> = emptyList()
 )
 
 data class UserSanction(

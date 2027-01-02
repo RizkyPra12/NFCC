@@ -23,6 +23,9 @@ import java.security.SecureRandom
  * Call [clearSession] on logout to detach all active listeners and cancel presence hooks.
  */
 object FirebaseRepository {
+    private const val WINDOW_5H_MS = 18_000_000L
+    private const val WINDOW_30D_MS = 2_592_000_000L
+
     val rootRef: DatabaseReference = FirebaseDatabase.getInstance().reference
 
     @Volatile
@@ -102,7 +105,8 @@ object FirebaseRepository {
         }
         return message.text.isNotBlank() ||
             !message.gifUrl.isNullOrBlank() ||
-            !message.mediaUrl.isNullOrBlank()
+            !message.mediaUrl.isNullOrBlank() ||
+            message.pollQuestion.isNotBlank()
     }
 
     fun setOnlinePresence(online: Boolean) {
@@ -195,10 +199,31 @@ object FirebaseRepository {
         val ref = rootRef.child("aiUsage").child(uid)
         val listener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
-                _aiUsage5hMicro.value = (snapshot.child("usd5hMicro").getValue(Long::class.java) ?: 0L)
-                    .coerceAtLeast(0L)
-                _aiUsage30dMicro.value = (snapshot.child("usd30dMicro").getValue(Long::class.java) ?: 0L)
-                    .coerceAtLeast(0L)
+                val now = serverNowMs()
+                val updatedAt = (snapshot.child("updatedAt").value as? Number)?.toLong() ?: 0L
+                val start5h = (snapshot.child("window5hStartMs").value as? Number)?.toLong() ?: updatedAt
+                val start30d = (snapshot.child("window30dStartMs").value as? Number)?.toLong() ?: updatedAt
+                val stored5h = (snapshot.child("usd5hMicro").value as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+                val stored30d = (snapshot.child("usd30dMicro").value as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+
+                val expired5h = start5h <= 0L || now - start5h >= WINDOW_5H_MS
+                val expired30d = start30d <= 0L || now - start30d >= WINDOW_30D_MS
+
+                _aiUsage5hMicro.value = if (expired5h) 0L else stored5h
+                _aiUsage30dMicro.value = if (expired30d) 0L else stored30d
+
+                val resetUpdates = mutableMapOf<String, Any>()
+                if (expired5h && stored5h > 0L) {
+                    resetUpdates["usd5hMicro"] = 0L
+                    resetUpdates["window5hStartMs"] = now
+                }
+                if (expired30d && stored30d > 0L) {
+                    resetUpdates["usd30dMicro"] = 0L
+                    resetUpdates["window30dStartMs"] = now
+                }
+                if (resetUpdates.isNotEmpty()) {
+                    ref.updateChildren(resetUpdates)
+                }
             }
 
             override fun onCancelled(error: DatabaseError) = Unit
@@ -270,14 +295,40 @@ object FirebaseRepository {
         val ref = rootRef.child("aiUsage").child(uid)
         ref.runTransaction(object : Transaction.Handler {
             override fun doTransaction(currentData: MutableData): Transaction.Result {
-                val current5h = (currentData.child("usd5hMicro").getValue(Long::class.java) ?: 0L)
-                    .coerceAtLeast(0L)
-                val current30d = (currentData.child("usd30dMicro").getValue(Long::class.java) ?: 0L)
-                    .coerceAtLeast(0L)
+                val now = serverNowMs()
+                val updatedAt = (currentData.child("updatedAt").value as? Number)?.toLong() ?: 0L
+                val start5h = (currentData.child("window5hStartMs").value as? Number)?.toLong() ?: updatedAt
+                val start30d = (currentData.child("window30dStartMs").value as? Number)?.toLong() ?: updatedAt
+                val current5h = (currentData.child("usd5hMicro").value as? Number)?.toLong()
+                    ?.coerceAtLeast(0L) ?: 0L
+                val current30d = (currentData.child("usd30dMicro").value as? Number)?.toLong()
+                    ?.coerceAtLeast(0L) ?: 0L
+
+                val next5h: Long
+                val next5hStart: Long
+                if (start5h <= 0L || now - start5h >= WINDOW_5H_MS) {
+                    next5h = deltaMicroUsd
+                    next5hStart = now
+                } else {
+                    next5h = current5h + deltaMicroUsd
+                    next5hStart = start5h
+                }
+
+                val next30d: Long
+                val next30dStart: Long
+                if (start30d <= 0L || now - start30d >= WINDOW_30D_MS) {
+                    next30d = deltaMicroUsd
+                    next30dStart = now
+                } else {
+                    next30d = current30d + deltaMicroUsd
+                    next30dStart = start30d
+                }
 
                 currentData.child("meteringUnit").value = "MICRO_USD"
-                currentData.child("usd5hMicro").value = current5h + deltaMicroUsd
-                currentData.child("usd30dMicro").value = current30d + deltaMicroUsd
+                currentData.child("usd5hMicro").value = next5h
+                currentData.child("window5hStartMs").value = next5hStart
+                currentData.child("usd30dMicro").value = next30d
+                currentData.child("window30dStartMs").value = next30dStart
                 currentData.child("updatedAt").value = ServerValue.TIMESTAMP
                 return Transaction.success(currentData)
             }

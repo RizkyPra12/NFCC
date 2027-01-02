@@ -14,7 +14,8 @@ data class UserProfileLite(
     val uid: String,
     val username: String,
     val avatarThumbUrl: String? = null,
-    val avatarUrl: String? = null
+    val avatarUrl: String? = null,
+    val displayName: String = ""
 )
 
 object UserDirectoryCache {
@@ -37,6 +38,11 @@ object UserDirectoryCache {
                     for (child in snapshot.children) {
                         val uid = child.key?.takeIf { it.isNotBlank() } ?: continue
                         val username = child.child("username").getValue(String::class.java)?.trim().orEmpty()
+                        val displayName = child.child("basicInfo").child("name").getValue(String::class.java)
+                            ?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: child.child("displayName").getValue(String::class.java)
+                                ?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: username
                         val avatarThumbUrl = child.child("profilePicThumbUrl").getValue(String::class.java)
                             ?.trim()?.takeIf { it.isNotEmpty() }
                         val avatarUrl = child.child("profilePicUrl").getValue(String::class.java)
@@ -45,7 +51,8 @@ object UserDirectoryCache {
                             uid = uid,
                             username = username,
                             avatarThumbUrl = avatarThumbUrl,
-                            avatarUrl = avatarUrl
+                            avatarUrl = avatarUrl,
+                            displayName = displayName
                         )
                     }
                     _profilesByUid.value = map
@@ -78,6 +85,24 @@ object UserDirectoryCache {
             return AiModel.entries.firstOrNull { it.botUid == uid }?.displayName
                 ?: fallback.ifBlank { "Heimdall AI" }
         }
+        return profilesByUid.value[uid]?.username?.takeIf { it.isNotBlank() } ?: fallback
+    }
+
+    fun nicknameOrName(uid: String?, fallback: String = ""): String {
+        if (uid.isNullOrBlank()) return fallback
+        if (uid.startsWith("bot_heimdall")) {
+            return AiModel.entries.firstOrNull { it.botUid == uid }?.displayName
+                ?: fallback.ifBlank { "Heimdall AI" }
+        }
+        val profile = profilesByUid.value[uid]
+        return profile?.displayName?.takeIf { it.isNotBlank() }
+            ?: profile?.username?.takeIf { it.isNotBlank() }
+            ?: fallback
+    }
+
+    fun usernameOf(uid: String?, fallback: String = ""): String {
+        if (uid.isNullOrBlank()) return fallback
+        if (uid.startsWith("bot_heimdall")) return "heimdall_ai"
         return profilesByUid.value[uid]?.username?.takeIf { it.isNotBlank() } ?: fallback
     }
 

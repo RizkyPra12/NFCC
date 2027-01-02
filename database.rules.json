@@ -121,6 +121,14 @@
               ".write": "auth != null && auth.uid === $reactorUid && root.child('userSanctions').child(auth.uid).child('isActive').val() !== true && (root.child('groupChats').child($groupId).child('members').child(auth.uid).val() === true || root.child('groupChats').child($groupId).child('creatorUid').val() === auth.uid)",
               ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 16)"
             }
+          },
+          "pollVotes": {
+            "$voterUid": {
+              ".write": "auth != null && auth.uid === $voterUid && root.child('userSanctions').child(auth.uid).child('isActive').val() !== true && (root.child('groupChats').child($groupId).child('members').child(auth.uid).val() === true || root.child('groupChats').child($groupId).child('creatorUid').val() === auth.uid)",
+              "$optIdx": {
+                ".validate": "!newData.exists() || newData.val() === true"
+              }
+            }
           }
         }
       }
@@ -211,6 +219,14 @@
               "$reactorUid": {
                 ".write": "auth != null && auth.uid === $reactorUid && root.child('userSanctions').child(auth.uid).child('isActive').val() !== true && !root.child('superGroups').child($sgId).child('bans').child(auth.uid).exists() && (root.child('superGroups').child($sgId).child('members').child(auth.uid).val() === true || root.child('superGroups').child($sgId).child('ownerUid').val() === auth.uid)",
                 ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 16)"
+              }
+            },
+            "pollVotes": {
+              "$voterUid": {
+                ".write": "auth != null && auth.uid === $voterUid && root.child('userSanctions').child(auth.uid).child('isActive').val() !== true && !root.child('superGroups').child($sgId).child('bans').child(auth.uid).exists() && (root.child('superGroups').child($sgId).child('members').child(auth.uid).val() === true || root.child('superGroups').child($sgId).child('ownerUid').val() === auth.uid)",
+                "$optIdx": {
+                  ".validate": "!newData.exists() || newData.val() === true"
+                }
               }
             }
           }

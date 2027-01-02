@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -42,12 +43,15 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Gavel
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ContainedLoadingIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -63,8 +67,11 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SplitButtonDefaults
+import androidx.compose.material3.SplitButtonLayout
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -82,6 +89,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -169,22 +177,17 @@ fun AnnouncementsTab() {
     var announcements by remember { mutableStateOf(AppMemoryCache.announcements) }
     var isLoading by remember { mutableStateOf(announcements.isEmpty()) }
     var selectedTag by remember { mutableStateOf(FILTER_ALL) }
+    var activeSubTag by remember { mutableStateOf(SUGGESTED_TAGS.first()) }
+    var tagMenuExpanded by remember { mutableStateOf(false) }
     var activeArticle by remember { mutableStateOf<Announcement?>(null) }
     var showCreateSheet by remember { mutableStateOf(false) }
     var showAdminReportsSheet by remember { mutableStateOf(false) }
 
-    val availableTags = remember(announcements) {
+    val splitMenuTags = remember(announcements) {
         val dynamicTags = announcements
             .map { it.tag.trim() }
             .filter { it.isNotEmpty() }
-            .distinctBy { it.lowercase(Locale.ROOT) }
-        listOf(FILTER_ALL) + dynamicTags
-    }
-
-    LaunchedEffect(availableTags) {
-        if (selectedTag != FILTER_ALL && availableTags.none { it.equals(selectedTag, ignoreCase = true) }) {
-            selectedTag = FILTER_ALL
-        }
+        (SUGGESTED_TAGS + dynamicTags).distinctBy { it.lowercase(Locale.ROOT) }
     }
 
     val filteredAnnouncements = remember(announcements, selectedTag) {
@@ -300,52 +303,124 @@ fun AnnouncementsTab() {
                 )
             )
 
-            if (availableTags.size > 1) {
-                LazyRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 2.dp, bottom = 8.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+            val isAllSelected = selectedTag.equals(FILTER_ALL, ignoreCase = true)
+            val isSubTagSelected = !isAllSelected
+            val splitLabel = if (isSubTagSelected) selectedTag else activeSubTag
+            val splitButtonColors = ButtonDefaults.buttonColors(
+                containerColor = if (isSubTagSelected) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                contentColor = if (isSubTagSelected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
+            val menuArrowRotation by animateFloatAsState(
+                targetValue = if (tagMenuExpanded) 180f else 0f,
+                label = "splitTagMenuArrow"
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ToggleButton(
+                    checked = isAllSelected,
+                    onCheckedChange = { selectedTag = FILTER_ALL }
                 ) {
-                    items(availableTags, key = { it.lowercase(Locale.ROOT) }) { tagItem ->
-                        val isSelected = selectedTag.equals(tagItem, ignoreCase = true)
-                        FilterChip(
-                            selected = isSelected,
-                            onClick = { selectedTag = tagItem },
-                            label = {
-                                Text(
-                                    text = tagItem,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                )
-                            },
-                            leadingIcon = if (isSelected) {
-                                {
+                    if (isAllSelected) {
+                        Icon(
+                            imageVector = Icons.Outlined.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(ButtonDefaults.IconSize)
+                        )
+                        Spacer(Modifier.size(ButtonDefaults.IconSpacing))
+                    }
+                    Text(
+                        text = FILTER_ALL,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (isAllSelected) FontWeight.SemiBold else FontWeight.Medium
+                    )
+                }
+
+                Box {
+                    SplitButtonLayout(
+                        leadingButton = {
+                            SplitButtonDefaults.LeadingButton(
+                                onClick = { selectedTag = splitLabel },
+                                colors = splitButtonColors
+                            ) {
+                                if (isSubTagSelected) {
                                     Icon(
                                         imageVector = Icons.Outlined.Check,
                                         contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(SplitButtonDefaults.LeadingIconSize)
                                     )
+                                    Spacer(Modifier.size(ButtonDefaults.IconSpacing))
                                 }
-                            } else {
-                                null
-                            },
-                            shape = CircleShape,
-                            colors = FilterChipDefaults.filterChipColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            ),
-                            border = FilterChipDefaults.filterChipBorder(
-                                enabled = true,
-                                selected = isSelected,
-                                borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-                                selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                Text(
+                                    text = splitLabel,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (isSubTagSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        },
+                        trailingButton = {
+                            SplitButtonDefaults.TrailingButton(
+                                checked = tagMenuExpanded,
+                                onCheckedChange = { tagMenuExpanded = it },
+                                colors = splitButtonColors
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "Pilih kategori info",
+                                    modifier = Modifier
+                                        .size(SplitButtonDefaults.TrailingIconSize)
+                                        .graphicsLayer { rotationZ = menuArrowRotation }
+                                )
+                            }
+                        }
+                    )
+
+                    DropdownMenu(
+                        expanded = tagMenuExpanded,
+                        onDismissRequest = { tagMenuExpanded = false }
+                    ) {
+                        splitMenuTags.forEach { tagItem ->
+                            val isItemSelected = selectedTag.equals(tagItem, ignoreCase = true)
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = tagItem,
+                                        fontWeight = if (isItemSelected) FontWeight.SemiBold else FontWeight.Normal
+                                    )
+                                },
+                                trailingIcon = if (isItemSelected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Check,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                                onClick = {
+                                    activeSubTag = tagItem
+                                    selectedTag = tagItem
+                                    tagMenuExpanded = false
+                                }
                             )
-                        )
+                        }
                     }
                 }
             }

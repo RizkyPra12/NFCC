@@ -478,10 +478,17 @@ private fun InlineMarkdownText(
     modifier: Modifier = Modifier
 ) {
     val currentOnLinkClick by rememberUpdatedState(onLinkClick)
-    val annotated = remember(text, textColor, accentColor, codeBgColor) {
-        buildInlineAnnotatedString(text, textColor, accentColor, codeBgColor) { url ->
-            currentOnLinkClick(url)
-        }
+    var revealedSpoilers by remember(text) { mutableStateOf<Set<Int>>(emptySet()) }
+    val annotated = remember(text, textColor, accentColor, codeBgColor, revealedSpoilers) {
+        buildInlineAnnotatedString(
+            text = text,
+            textColor = textColor,
+            accentColor = accentColor,
+            codeBgColor = codeBgColor,
+            onLinkClick = { url -> currentOnLinkClick(url) },
+            revealedSpoilers = revealedSpoilers,
+            onToggleSpoiler = { idx -> revealedSpoilers = revealedSpoilers + idx }
+        )
     }
     Text(
         text = annotated,
@@ -752,7 +759,10 @@ private fun buildInlineAnnotatedString(
     textColor: Color,
     accentColor: Color,
     codeBgColor: Color,
-    onLinkClick: (String) -> Unit
+    onLinkClick: (String) -> Unit,
+    revealedSpoilers: Set<Int> = emptySet(),
+    onToggleSpoiler: (Int) -> Unit = {},
+    spoilerCounter: IntArray = intArrayOf(0)
 ): AnnotatedString = buildAnnotatedString {
     val mathColor = lerp(textColor, accentColor, 0.35f)
     val linkStyles = TextLinkStyles(
@@ -830,6 +840,46 @@ private fun buildInlineAnnotatedString(
             }
         }
 
+        // Spoiler: ||...||
+        if (i + 1 < len && text[i] == '|' && text[i + 1] == '|') {
+            val end = text.indexOf("||", i + 2)
+            if (end > i + 2) {
+                val spoilerId = spoilerCounter[0]++
+                val inner = text.substring(i + 2, end)
+                if (spoilerId in revealedSpoilers) {
+                    append(
+                        buildInlineAnnotatedString(
+                            inner,
+                            textColor,
+                            accentColor,
+                            codeBgColor,
+                            onLinkClick,
+                            revealedSpoilers,
+                            onToggleSpoiler,
+                            spoilerCounter
+                        )
+                    )
+                } else {
+                    pushLink(
+                        LinkAnnotation.Clickable(
+                            tag = "SPOILER_$spoilerId",
+                            styles = TextLinkStyles(
+                                style = SpanStyle(
+                                    background = textColor.copy(alpha = 0.25f),
+                                    color = Color.Transparent
+                                )
+                            ),
+                            linkInteractionListener = { onToggleSpoiler(spoilerId) }
+                        )
+                    )
+                    append(inner)
+                    pop()
+                }
+                i = end + 2
+                continue
+            }
+        }
+
         // Strikethrough: ~~...~~
         if (i + 1 < len && text[i] == '~' && text[i + 1] == '~') {
             val end = text.indexOf("~~", i + 2)
@@ -841,7 +891,10 @@ private fun buildInlineAnnotatedString(
                         textColor,
                         accentColor,
                         codeBgColor,
-                        onLinkClick
+                        onLinkClick,
+                        revealedSpoilers,
+                        onToggleSpoiler,
+                        spoilerCounter
                     )
                 )
                 pop()
@@ -861,7 +914,10 @@ private fun buildInlineAnnotatedString(
                         textColor,
                         accentColor,
                         codeBgColor,
-                        onLinkClick
+                        onLinkClick,
+                        revealedSpoilers,
+                        onToggleSpoiler,
+                        spoilerCounter
                     )
                 )
                 pop()
@@ -882,7 +938,10 @@ private fun buildInlineAnnotatedString(
                         textColor,
                         accentColor,
                         codeBgColor,
-                        onLinkClick
+                        onLinkClick,
+                        revealedSpoilers,
+                        onToggleSpoiler,
+                        spoilerCounter
                     )
                 )
                 pop()
@@ -902,7 +961,10 @@ private fun buildInlineAnnotatedString(
                         textColor,
                         accentColor,
                         codeBgColor,
-                        onLinkClick
+                        onLinkClick,
+                        revealedSpoilers,
+                        onToggleSpoiler,
+                        spoilerCounter
                     )
                 )
                 pop()
@@ -920,7 +982,10 @@ private fun buildInlineAnnotatedString(
                         textColor,
                         accentColor,
                         codeBgColor,
-                        onLinkClick
+                        onLinkClick,
+                        revealedSpoilers,
+                        onToggleSpoiler,
+                        spoilerCounter
                     )
                 )
                 pop()

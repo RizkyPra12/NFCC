@@ -140,8 +140,8 @@ export const MODEL_CONFIG = {
 
 export const ALLOWED_MODELS = new Set(Object.keys(MODEL_CONFIG));
 
-const DAILY_KV_TTL_SEC = 172_800; // 2 days
-const MONTHLY_KV_TTL_SEC = 3_024_000; // 35 days
+const DAILY_KV_TTL_SEC = 21_600; // 6 hours
+const MONTHLY_KV_TTL_SEC = 2_678_400; // 31 days
 const RPM_KV_TTL_SEC = 120; // 2 minutes
 
 export function resolveTierLimits(rawTier) {
@@ -168,13 +168,12 @@ export function estimateCostMicroUsd(modelId, promptTokens, cachedTokens, comple
 }
 
 function getQuotaKeys(uid, nowMs = Date.now()) {
-  const iso = new Date(nowMs).toISOString(); // YYYY-MM-DDTHH:mm:ss.sssZ
-  const day = iso.slice(0, 10);
-  const month = iso.slice(0, 7);
-  const minute = iso.slice(0, 16);
+  const bucket5h = Math.floor(nowMs / 18_000_000);
+  const bucket30d = Math.floor(nowMs / 2_592_000_000);
+  const minute = new Date(nowMs).toISOString().slice(0, 16);
   return {
-    dailyKey: `quota:${uid}:d:${day}`,
-    monthlyKey: `quota:${uid}:m:${month}`,
+    dailyKey: `quota:${uid}:5h:${bucket5h}`,
+    monthlyKey: `quota:${uid}:30d:${bucket30d}`,
     rpmKey: `rpm:${uid}:${minute}`,
   };
 }

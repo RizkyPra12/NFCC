@@ -31,7 +31,7 @@ object MediaImageLoader {
     private const val READ_TIMEOUT_MS = 15_000
     private const val MAX_REDIRECTS = 3
     private const val MAX_DOWNLOAD_BYTES = 25L * 1024L * 1024L
-    private const val MAX_DISK_CACHE_BYTES = 50L * 1024L * 1024L
+    private const val MAX_DISK_CACHE_BYTES = 150L * 1024L * 1024L
 
     private val bitmapCache = LruCache<String, ImageBitmap>(64)
 
@@ -88,7 +88,7 @@ object MediaImageLoader {
         val fileName = sha256Hex(urlStr.toByteArray(Charsets.UTF_8))
         val target = File(dir, fileName)
         if (target.exists() && target.length() > 0L) {
-            target.setLastModified(System.currentTimeMillis())
+            runCatching { target.setLastModified(System.currentTimeMillis()) }
             return target
         }
 
@@ -152,7 +152,7 @@ object MediaImageLoader {
                     tmp.copyTo(target, overwrite = true)
                     tmp.delete()
                 }
-                trimDiskCacheIfNeeded(dir)
+                trimDiskCacheIfNeeded(dir, maxBytes = MAX_DISK_CACHE_BYTES)
                 AppLogger.netIn("MediaLoader", "GET", currentUrl, code, bytes = target.length(), ms = System.currentTimeMillis() - t0)
                 return target
             } catch (e: Exception) {
@@ -214,14 +214,18 @@ object MediaImageLoader {
         return sample.coerceAtLeast(1)
     }
 
-    private fun trimDiskCacheIfNeeded(dir: File) {
+    private fun trimDiskCacheIfNeeded(
+        dir: File,
+        maxBytes: Long = MAX_DISK_CACHE_BYTES
+    ) {
         runCatching {
             val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") } ?: return
             var total = files.sumOf { it.length() }
-            if (total <= MAX_DISK_CACHE_BYTES) return
+            if (total <= maxBytes) return
+            val targetBytes = (maxBytes * 9L) / 10L
             val oldestFirst = files.sortedBy { it.lastModified() }
             for (f in oldestFirst) {
-                if (total <= MAX_DISK_CACHE_BYTES * 3 / 4) break
+                if (total <= targetBytes) break
                 total -= f.length()
                 f.delete()
             }

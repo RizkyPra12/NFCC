@@ -13,7 +13,7 @@ data class PolicySheetContent(
 
 object PolicyDocuments {
     private const val LAST_UPDATED = "Terakhir diperbarui: 30 Desember 2026"
-    private const val CONTACT_EMAIL = "support@heimdall.id"
+    private const val CONTACT_INFO = "DM @heimdall atau email empatgcv1@gmail.com"
 
     val privacyPolicy = PolicySheetContent(
         title = "Kebijakan Privasi",
@@ -37,7 +37,7 @@ object PolicyDocuments {
             "4. Penyimpanan Lokal & Keamanan\n" +
             "Cache pesan dan draft disimpan secara terenkripsi di ruang privat perangkatmu. Kamu dapat membersihkan cache kapan saja lewat menu Data & Penyimpanan. Saat logout, data sesi lokal dibersihkan otomatis.\n\n" +
             "5. Retensi & Hak Pengguna (UU PDP)\n" +
-            "Kamu berhak meminta akses, perbaikan, penghapusan akun/data, serta pencabutan persetujuan melalui $CONTACT_EMAIL. Log sanksi dan bukti laporan keselamatan dapat disimpan secara terbatas selama diperlukan untuk moderasi atau kewajiban hukum."
+            "Kamu berhak meminta akses, perbaikan, penghapusan akun/data, serta pencabutan persetujuan melalui $CONTACT_INFO. Log sanksi dan bukti laporan keselamatan dapat disimpan secara terbatas selama diperlukan untuk moderasi atau kewajiban hukum."
     )
 
     val termsOfService = PolicySheetContent(
@@ -90,7 +90,7 @@ object PolicyDocuments {
             "3. Penanganan Prioritas & Bukti\n" +
             "Laporan terkait keselamatan anak ditangani secara prioritas dan dapat berujung ban permanen seketika. Bukti laporan disimpan secara terisolasi untuk kebutuhan moderasi dan pelaporan kepada otoritas berwenang di Indonesia apabila diwajibkan hukum.\n\n" +
             "4. Hak Orang Tua/Wali\n" +
-            "Orang tua atau wali dapat menghubungi $CONTACT_EMAIL untuk meminta peninjauan atau penghapusan akun anak di bawah umur yang digunakan tanpa izin."
+            "Orang tua atau wali dapat menghubungi $CONTACT_INFO untuk meminta peninjauan atau penghapusan akun anak di bawah umur yang digunakan tanpa izin."
     )
 
     val openSourceLicenses = PolicySheetContent(

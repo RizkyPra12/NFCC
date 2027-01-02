@@ -17,9 +17,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 data class ActiveAiJob(
@@ -35,6 +32,8 @@ data class ActiveAiJob(
  */
 object AiGenerationManager {
     private const val TAG = "AiGenMgr"
+    private const val WINDOW_5H_MS = 18_000_000L
+    private const val WINDOW_30D_MS = 2_592_000_000L
     private val mainHandler = Handler(Looper.getMainLooper())
     private val runningJobs = ConcurrentHashMap<String, Job>()
 
@@ -81,23 +80,27 @@ object AiGenerationManager {
 
         val job = NFCCApplication.appScope.launch {
             try {
-                val webContext = when {
+                val searchResult = when {
                     commandMode == WebSearchClient.CommandMode.FACT_CHECK -> {
                         updateJob(chatId) { it.copy(statusText = "Cek sumber kredibel...") }
-                        WebSearchClient.searchContext(
+                        WebSearchClient.searchWithSources(
                             rawQuery = cmdPrompt.ifBlank { repliedContext.orEmpty() },
                             credibleOnly = true
                         )
                     }
                     WebSearchClient.shouldSearchWeb(cmdPrompt, model, commandMode) -> {
                         updateJob(chatId) { it.copy(statusText = "Nyari di web...") }
-                        WebSearchClient.searchContext(
+                        WebSearchClient.searchWithSources(
                             rawQuery = cmdPrompt.ifBlank { prompt },
                             credibleOnly = false
                         )
                     }
-                    else -> ""
+                    else -> WebSearchClient.SearchResult("", emptyList())
                 }
+                val webContext = searchResult.contextText
+                val aiSources = searchResult.sources
+                    .take(4)
+                    .map { "${it.domain}|${it.url}" }
                 updateJob(chatId) { it.copy(statusText = null) }
 
                 val dynamicContext = AiContextBuilder.buildSystemContext(
@@ -156,26 +159,30 @@ object AiGenerationManager {
                     repliedToMessageId = userMsgId,
                     repliedToMessageText = userText,
                     repliedToSenderId = myUid,
-                    repliedToSenderName = myUsername
+                    repliedToSenderName = myUsername,
+                    aiSources = aiSources
                 )
                 val existing = AppMemoryCache.messagesByChat[chatId].orEmpty()
                 if (existing.none { it.messageId == aiMsgId }) {
                     AppMemoryCache.messagesByChat[chatId] = (existing + aiMessage).sortedBy { it.timestamp }
                 }
 
-                val aiPayload = mapOf(
-                    "messageId" to aiMsgId,
-                    "senderId" to model.botUid,
-                    "senderUsername" to model.displayName,
-                    "text" to aiText,
-                    "timestamp" to nowTs,
-                    "isNote" to chat.isSelfChat,
-                    "status" to "SENT",
-                    "repliedToMessageId" to userMsgId,
-                    "repliedToMessageText" to userText,
-                    "repliedToSenderId" to myUid,
-                    "repliedToSenderName" to myUsername
-                )
+                val aiPayload = buildMap<String, Any> {
+                    put("messageId", aiMsgId)
+                    put("senderId", model.botUid)
+                    put("senderUsername", model.displayName)
+                    put("text", aiText)
+                    put("timestamp", nowTs)
+                    put("isNote", chat.isSelfChat)
+                    put("status", "SENT")
+                    put("repliedToMessageId", userMsgId)
+                    put("repliedToMessageText", userText)
+                    put("repliedToSenderId", myUid)
+                    put("repliedToSenderName", myUsername)
+                    if (aiSources.isNotEmpty()) {
+                        put("aiSources", aiSources)
+                    }
+                }
                 newRef.setValue(aiPayload)
 
                 if (!hasCustomPath) {
@@ -207,23 +214,32 @@ object AiGenerationManager {
     private fun recordAiSpend(context: Context, deltaMicroUsd: Long) {
         if (deltaMicroUsd <= 0L) return
         val prefs = context.getSharedPreferences(AppSettingsPrefs.PREFS_NAME, Context.MODE_PRIVATE)
-        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        val thisMonth = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
+        val now = FirebaseRepository.serverNowMs()
         val raw = prefs.getString(AppSettingsPrefs.KEY_AI_USD_LEDGER, null)
-        var dayMicro = 0L
-        var monthMicro = 0L
+        var start5h = 0L
+        var start30d = 0L
+        var micro5h = 0L
+        var micro30d = 0L
         if (!raw.isNullOrBlank()) {
             runCatching {
                 val obj = JSONObject(raw)
-                if (obj.optString("dayKey") == today) dayMicro = obj.optLong("dayMicroUsd", 0L).coerceAtLeast(0L)
-                if (obj.optString("monthKey") == thisMonth) monthMicro = obj.optLong("monthMicroUsd", 0L).coerceAtLeast(0L)
+                val savedStart5h = obj.optLong("window5hStartMs", 0L)
+                if (savedStart5h > 0L && now - savedStart5h < WINDOW_5H_MS) {
+                    start5h = savedStart5h
+                    micro5h = obj.optLong("dayMicroUsd", 0L).coerceAtLeast(0L)
+                }
+                val savedStart30d = obj.optLong("window30dStartMs", 0L)
+                if (savedStart30d > 0L && now - savedStart30d < WINDOW_30D_MS) {
+                    start30d = savedStart30d
+                    micro30d = obj.optLong("monthMicroUsd", 0L).coerceAtLeast(0L)
+                }
             }
         }
         val updated = JSONObject().apply {
-            put("dayKey", today)
-            put("monthKey", thisMonth)
-            put("dayMicroUsd", dayMicro + deltaMicroUsd)
-            put("monthMicroUsd", monthMicro + deltaMicroUsd)
+            put("window5hStartMs", if (start5h > 0L) start5h else now)
+            put("window30dStartMs", if (start30d > 0L) start30d else now)
+            put("dayMicroUsd", micro5h + deltaMicroUsd)
+            put("monthMicroUsd", micro30d + deltaMicroUsd)
         }
         prefs.edit().putString(AppSettingsPrefs.KEY_AI_USD_LEDGER, updated.toString()).apply()
     }

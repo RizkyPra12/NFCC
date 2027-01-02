@@ -20,6 +20,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -32,6 +33,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -43,11 +45,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -100,11 +104,14 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -128,6 +135,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -245,6 +253,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -472,6 +481,32 @@ private fun parseChatMessageSnapshot(snap: DataSnapshot): ChatMessage? {
         } else null
     } else null
 
+    val pollQuestion = snap.child("pollQuestion").getValue(String::class.java).orEmpty()
+    val pollOptions = buildList<String> {
+        snap.child("pollOptions").children.forEach { child ->
+            child.getValue(String::class.java)?.takeIf { it.isNotBlank() }?.let { add(it) }
+        }
+    }
+    val pollAllowMultiple = snap.child("pollAllowMultiple").getValue(Boolean::class.java) ?: false
+    val pollVotes = buildMap<String, List<Int>> {
+        snap.child("pollVotes").children.forEach { voterSnap ->
+            val voterUid = voterSnap.key?.takeIf { it.isNotBlank() } ?: return@forEach
+            val indices = buildList<Int> {
+                voterSnap.children.forEach { optSnap ->
+                    val selected = optSnap.getValue(Boolean::class.java) == true
+                    val idx = optSnap.key?.toIntOrNull()
+                    if (selected && idx != null) add(idx)
+                }
+            }.sorted()
+            if (indices.isNotEmpty()) put(voterUid, indices)
+        }
+    }
+    val aiSources = buildList<String> {
+        snap.child("aiSources").children.forEach { child ->
+            child.getValue(String::class.java)?.takeIf { it.isNotBlank() }?.let { add(it) }
+        }
+    }
+
     return ChatMessage(
         messageId = id,
         senderId = snap.child("senderId").getValue(String::class.java).orEmpty(),
@@ -504,7 +539,12 @@ private fun parseChatMessageSnapshot(snap: DataSnapshot): ChatMessage? {
         isPinned = snap.child("isPinned").getValue(Boolean::class.java) ?: false,
         pinnedBy = snap.child("pinnedBy").getValue(String::class.java),
         pinnedAt = snap.child("pinnedAt").getValue(Long::class.java) ?: 0L,
-        isForwarded = snap.child("isForwarded").getValue(Boolean::class.java) ?: false
+        isForwarded = snap.child("isForwarded").getValue(Boolean::class.java) ?: false,
+        pollQuestion = pollQuestion,
+        pollOptions = pollOptions,
+        pollAllowMultiple = pollAllowMultiple,
+        pollVotes = pollVotes,
+        aiSources = aiSources
     )
 }
 
@@ -534,35 +574,6 @@ private fun detectTaggedAiModel(text: String): AiModel? {
 private fun stripAiMention(text: String, model: AiModel): String {
     val regex = Regex("@${Regex.escape(model.displayName)}\\b\\s*", RegexOption.IGNORE_CASE)
     return regex.replace(text, "").trim().ifBlank { text.trim() }
-}
-
-private fun recordAiSpendToLedger(context: Context, deltaMicroUsd: Long) {
-    if (deltaMicroUsd <= 0L) return
-    val prefs = context.getSharedPreferences(AppSettingsPrefs.PREFS_NAME, Context.MODE_PRIVATE)
-    val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-    val thisMonth = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
-    val raw = prefs.getString(AppSettingsPrefs.KEY_AI_USD_LEDGER, null)
-    var dayMicro = 0L
-    var monthMicro = 0L
-    if (!raw.isNullOrBlank()) {
-        try {
-            val obj = JSONObject(raw)
-            if (obj.optString("dayKey") == today) {
-                dayMicro = obj.optLong("dayMicroUsd", 0L).coerceAtLeast(0L)
-            }
-            if (obj.optString("monthKey") == thisMonth) {
-                monthMicro = obj.optLong("monthMicroUsd", 0L).coerceAtLeast(0L)
-            }
-        } catch (_: Exception) {
-        }
-    }
-    val updated = JSONObject().apply {
-        put("dayKey", today)
-        put("monthKey", thisMonth)
-        put("dayMicroUsd", dayMicro + deltaMicroUsd)
-        put("monthMicroUsd", monthMicro + deltaMicroUsd)
-    }
-    prefs.edit().putString(AppSettingsPrefs.KEY_AI_USD_LEDGER, updated.toString()).apply()
 }
 
 private fun copyMessageToClipboard(context: Context, text: String, toastLabel: String = "Pesan disalin") {
@@ -718,7 +729,15 @@ fun ChatThreadScreen(
         if (uid.startsWith("bot_heimdall")) {
             return UserDirectoryCache.displayName(uid, fallback)
         }
-        return userProfiles[uid]?.username?.takeIf { it.isNotBlank() } ?: fallback
+        return userProfiles[uid]?.let { p ->
+            p.displayName.takeIf { it.isNotBlank() } ?: p.username.takeIf { it.isNotBlank() }
+        } ?: UserDirectoryCache.nicknameOrName(uid, fallback)
+    }
+    fun resolveUserHandle(uid: String?, fallback: String): String {
+        if (uid.isNullOrBlank()) return fallback
+        if (uid.startsWith("bot_heimdall")) return ""
+        return userProfiles[uid]?.username?.takeIf { it.isNotBlank() }
+            ?: UserDirectoryCache.usernameOf(uid, fallback)
     }
     fun resolveUserAvatar(uid: String?): String? {
         if (uid.isNullOrBlank()) return null
@@ -748,6 +767,7 @@ fun ChatThreadScreen(
     }
 
     var showMediaSheet by remember { mutableStateOf(false) }
+    var showPollSheet by remember { mutableStateOf(false) }
     var pendingMediaPreview by remember { mutableStateOf<Pair<Uri, Boolean>?>(null) }
     val pendingUploads = remember(chat.chatId) { mutableStateListOf<ChatMessage>() }
     val pendingLocalBitmaps = remember(chat.chatId) { mutableStateMapOf<String, ImageBitmap>() }
@@ -2283,6 +2303,7 @@ fun ChatThreadScreen(
                             val isMine = msg.senderId == myUid
                             val isSelected = msg.messageId in multiSelectIds
                             val resolvedSenderName = resolveUserName(msg.senderId, msg.senderUsername)
+                            val resolvedSenderHandle = resolveUserHandle(msg.senderId, msg.senderUsername)
                             val resolvedReplySenderName = resolveUserName(
                                 msg.repliedToSenderId,
                                 msg.repliedToSenderName.orEmpty()
@@ -2405,12 +2426,13 @@ fun ChatThreadScreen(
                                                     ExpressiveMessageBubble(
                                                         message = msg,
                                                         isMine = isMine,
-                                                        showSenderName = chat.isGroup && !isMine && isFirstInBurst,
+                                                        showSenderName = !isMine && isFirstInBurst,
                                                         myUid = myUid,
                                                         isFirstInBurst = isFirstInBurst,
                                                         isLastInBurst = isLastInBurst,
                                                         senderAvatarUrl = senderAvatarUrl,
                                                         resolvedSenderName = resolvedSenderName,
+                                                        resolvedSenderHandle = resolvedSenderHandle,
                                                         resolvedRepliedToSenderName = resolvedReplySenderName,
                                                         onSenderClick = onSenderClick,
                                                         onClick = {
@@ -2426,6 +2448,22 @@ fun ChatThreadScreen(
                                                         onLinkClick = { url -> pendingExternalUrl = url },
                                                         onReactionClick = { emoji -> toggleReaction(msg, emoji) },
                                                         onReplyQuoteClick = { targetId -> jumpToMessage(targetId) },
+                                                        onPollVote = if (msg.mediaType == "POLL" && !isReadOnly && !isRestricted && myUid.isNotBlank()) {
+                                                            { optIdx ->
+                                                                val myVotes = msg.pollVotes[myUid].orEmpty()
+                                                                val alreadySelected = optIdx in myVotes
+                                                                val voteRef = threadMsgRef.child(msg.messageId).child("pollVotes").child(myUid)
+                                                                if (!msg.pollAllowMultiple) {
+                                                                    if (alreadySelected) {
+                                                                        voteRef.setValue(null)
+                                                                    } else {
+                                                                        voteRef.setValue(mapOf(optIdx.toString() to true))
+                                                                    }
+                                                                } else {
+                                                                    voteRef.child(optIdx.toString()).setValue(if (alreadySelected) null else true)
+                                                                }
+                                                            }
+                                                        } else null,
                                                         highlightQuery = debouncedSearchQuery.takeIf { isSearchOpen && it.isNotBlank() }
                                                     )
                                                 }
@@ -2910,6 +2948,8 @@ fun ChatThreadScreen(
     // Media picker ModalBottomSheet
     if (showMediaSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val canCreatePoll = chat.isGroup || hasCustomPath
+        val itemCount = if (canCreatePoll) 3 else 2
         ModalBottomSheet(
             onDismissRequest = { showMediaSheet = false },
             sheetState = sheetState,
@@ -2933,7 +2973,7 @@ fun ChatThreadScreen(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                         )
                     },
-                    shapes = ListItemDefaults.segmentedShapes(0, 2),
+                    shapes = ListItemDefaults.segmentedShapes(0, itemCount),
                     colors = segColors,
                     leadingContent = {
                         Icon(
@@ -2951,7 +2991,7 @@ fun ChatThreadScreen(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
                         )
                     },
-                    shapes = ListItemDefaults.segmentedShapes(1, 2),
+                    shapes = ListItemDefaults.segmentedShapes(1, itemCount),
                     colors = segColors,
                     leadingContent = {
                         Icon(
@@ -2962,6 +3002,177 @@ fun ChatThreadScreen(
                     },
                     content = { Text("Video") }
                 )
+                if (canCreatePoll) {
+                    SegmentedListItem(
+                        onClick = {
+                            showMediaSheet = false
+                            showPollSheet = true
+                        },
+                        shapes = ListItemDefaults.segmentedShapes(2, itemCount),
+                        colors = segColors,
+                        leadingContent = {
+                            Icon(
+                                imageVector = Icons.Rounded.Poll,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        content = { Text("Buat Polling") }
+                    )
+                }
+
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+
+    // Poll creator ModalBottomSheet
+    if (showPollSheet) {
+        val pollSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        var pollQuestion by remember { mutableStateOf("") }
+        val pollOptions = remember { mutableStateListOf("", "") }
+        var pollAllowMultiple by remember { mutableStateOf(false) }
+        val validOptions = pollOptions.map { it.trim() }.filter { it.isNotEmpty() }
+        val canSubmitPoll = pollQuestion.trim().isNotEmpty() && validOptions.size >= 2
+
+        ModalBottomSheet(
+            onDismissRequest = { showPollSheet = false },
+            sheetState = pollSheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Buat Polling",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+
+                OutlinedTextField(
+                    value = pollQuestion,
+                    onValueChange = { if (it.length <= 140) pollQuestion = it },
+                    label = { Text("Pertanyaan") },
+                    supportingText = { Text("${pollQuestion.length}/140") },
+                    shape = RoundedCornerShape(16.dp),
+                    maxLines = 3,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    pollOptions.forEachIndexed { idx, optionValue ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = optionValue,
+                                onValueChange = { if (it.length <= 80) pollOptions[idx] = it },
+                                label = { Text("Opsi ${idx + 1}") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (pollOptions.size > 2) {
+                                IconButton(onClick = { pollOptions.removeAt(idx) }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Hapus opsi",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (pollOptions.size < 6) {
+                        TextButton(
+                            onClick = { pollOptions.add("") },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("+ Tambah opsi")
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Izinkan pilih lebih dari satu",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = pollAllowMultiple,
+                        onCheckedChange = { pollAllowMultiple = it }
+                    )
+                }
+
+                Button(
+                    onClick = {
+                        if (isRestricted) {
+                            Toast.makeText(context, "Akun sedang dibatasi.", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+                        val cleanQuestion = pollQuestion.trim().take(140)
+                        val cleanOptions = pollOptions.map { it.trim().take(80) }.filter { it.isNotEmpty() }.take(6)
+                        if (cleanQuestion.isEmpty() || cleanOptions.size < 2) return@Button
+                        val newRef = threadMsgRef.push()
+                        val msgId = newRef.key ?: "msg_${System.currentTimeMillis()}"
+                        val nowTs = FirebaseRepository.serverNowMs()
+                        val payload = mapOf<String, Any>(
+                            "messageId" to msgId,
+                            "senderId" to myUid,
+                            "senderUsername" to myUsername,
+                            "text" to "Polling: $cleanQuestion",
+                            "timestamp" to nowTs,
+                            "isNote" to chat.isSelfChat,
+                            "status" to "SENT",
+                            "mediaType" to "POLL",
+                            "pollQuestion" to cleanQuestion,
+                            "pollOptions" to cleanOptions,
+                            "pollAllowMultiple" to pollAllowMultiple
+                        )
+                        newRef.setValue(payload)
+                        if (!hasCustomPath) {
+                            updateChatPreviewInRtdb(
+                                chat = chat,
+                                myUid = myUid,
+                                myUsername = myUsername,
+                                previewText = "Polling: $cleanQuestion",
+                                timestamp = nowTs,
+                                lastSenderUid = myUid
+                            )
+                        }
+                        showPollSheet = false
+                    },
+                    enabled = canSubmitPoll,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Kirim Polling")
+                }
 
                 Spacer(Modifier.height(12.dp))
             }
@@ -3761,11 +3972,25 @@ internal fun VideoPlayerDialog(
     var offsetX by remember(videoUrl) { mutableStateOf(0f) }
     var offsetY by remember(videoUrl) { mutableStateOf(0f) }
     var isSaving by remember { mutableStateOf(false) }
+    var localFile by remember(videoUrl) { mutableStateOf<File?>(null) }
+    var isResolvingCache by remember(videoUrl) { mutableStateOf(true) }
+    LaunchedEffect(videoUrl) {
+        isResolvingCache = true
+        localFile = withContext(Dispatchers.IO) {
+            MediaImageLoader.getOrDownloadFile(context, videoUrl)
+        }
+        isResolvingCache = false
+    }
     val exoPlayer = remember(videoUrl) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(videoUrl))
-            prepare()
-            playWhenReady = true
+        ExoPlayer.Builder(context).build()
+    }
+    LaunchedEffect(videoUrl, isResolvingCache, localFile) {
+        if (!isResolvingCache) {
+            val mediaItem = localFile?.let { MediaItem.fromUri(Uri.fromFile(it)) }
+                ?: MediaItem.fromUri(videoUrl)
+            exoPlayer.setMediaItem(mediaItem)
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = true
         }
     }
     DisposableEffect(exoPlayer) {
@@ -3796,24 +4021,31 @@ internal fun VideoPlayerDialog(
                     }
                 }
         ) {
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        player = exoPlayer
-                        useController = true
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = offsetX
-                        translationY = offsetY
-                    }
-            )
+            if (isResolvingCache) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+            } else {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            player = exoPlayer
+                            useController = true
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offsetX
+                            translationY = offsetY
+                        }
+                )
+            }
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -4044,15 +4276,18 @@ private fun ExpressiveMessageBubble(
     isLastInBurst: Boolean = true,
     senderAvatarUrl: String? = null,
     resolvedSenderName: String? = null,
+    resolvedSenderHandle: String? = null,
     resolvedRepliedToSenderName: String? = null,
     onSenderClick: (() -> Unit)? = null,
     localPreviewBitmap: ImageBitmap? = null,
     onReplyQuoteClick: ((String) -> Unit)? = null,
+    onPollVote: ((Int) -> Unit)? = null,
     highlightQuery: String? = null
 ) {
     var fullScreenImageUrl by remember { mutableStateOf<String?>(null) }
     var playingVideoUrl by remember { mutableStateOf<String?>(null) }
     val effectiveSenderName = resolvedSenderName?.takeIf { it.isNotBlank() } ?: message.senderUsername
+    val effectiveSenderHandle = resolvedSenderHandle?.trim()?.removePrefix("@").orEmpty()
     val effectiveRepliedSenderName = resolvedRepliedToSenderName?.takeIf { it.isNotBlank() }
         ?: message.repliedToSenderName.orEmpty()
 
@@ -4063,12 +4298,19 @@ private fun ExpressiveMessageBubble(
             bottomStart = 20.dp,
             bottomEnd = if (isLastInBurst) 6.dp else 8.dp
         )
+    } else if (isFirstInBurst) {
+        RoundedCornerShape(
+            topStart = 4.dp,
+            topEnd = 18.dp,
+            bottomEnd = 18.dp,
+            bottomStart = 18.dp
+        )
     } else {
         RoundedCornerShape(
-            topStart = if (isFirstInBurst) 20.dp else 8.dp,
-            topEnd = 20.dp,
+            topStart = 8.dp,
+            topEnd = 18.dp,
             bottomStart = if (isLastInBurst) 6.dp else 8.dp,
-            bottomEnd = 20.dp
+            bottomEnd = 18.dp
         )
     }
     val bubbleColor = if (isMine) {
@@ -4137,19 +4379,39 @@ private fun ExpressiveMessageBubble(
                         }
                     }
 
-                    if (showSenderName && effectiveSenderName.isNotBlank()) {
-                        Text(
-                            text = effectiveSenderName,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
+                    if (showSenderName && (effectiveSenderName.isNotBlank() || effectiveSenderHandle.isNotBlank())) {
+                        Row(
                             modifier = Modifier
-                                .padding(bottom = 3.dp)
-                                .then(
-                                    if (onSenderClick != null) Modifier.clickable(onClick = onSenderClick)
-                                    else Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = effectiveSenderName.ifBlank { effectiveSenderHandle },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .then(
+                                        if (onSenderClick != null) Modifier.clickable(onClick = onSenderClick)
+                                        else Modifier
+                                    )
+                            )
+                            if (effectiveSenderHandle.isNotBlank()) {
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "@$effectiveSenderHandle",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                        )
+                            }
+                        }
                     }
 
                     // Quoted reply box (clickable -> F2 jump-to-replied)
@@ -4265,6 +4527,7 @@ private fun ExpressiveMessageBubble(
                 val isUploading = message.status == "UPLOADING"
                 val hasImage = message.mediaType == "IMAGE" && (!message.mediaUrl.isNullOrBlank() || localPreviewBitmap != null || isUploading)
                 val hasVideo = message.mediaType == "VIDEO" && (!message.mediaUrl.isNullOrBlank() || isUploading)
+                val isPoll = message.mediaType == "POLL" && message.pollOptions.isNotEmpty()
                 val captionText = message.mediaCaption?.takeIf { it.isNotBlank() }
                 var decodedImgW by remember(message.mediaUrl) { mutableStateOf(0) }
                 var decodedImgH by remember(message.mediaUrl) { mutableStateOf(0) }
@@ -4461,6 +4724,14 @@ private fun ExpressiveMessageBubble(
                             highlightQuery = highlightQuery
                         )
                     }
+                } else if (isPoll) {
+                    PollBubbleContent(
+                        message = message,
+                        myUid = myUid,
+                        contentColor = contentColor,
+                        metaColor = metaColor,
+                        onVote = onPollVote
+                    )
                 } else {
                     LinkifiedMessageText(
                         text = message.text,
@@ -4535,6 +4806,136 @@ private fun ExpressiveMessageBubble(
             videoUrl = url,
             caption = message.mediaCaption,
             onDismiss = { playingVideoUrl = null }
+        )
+    }
+}
+
+@Composable
+private fun PollBubbleContent(
+    message: ChatMessage,
+    myUid: String,
+    contentColor: Color,
+    metaColor: Color,
+    onVote: ((Int) -> Unit)?
+) {
+    val totalVoters = remember(message.pollVotes) {
+        message.pollVotes.count { it.value.isNotEmpty() }
+    }
+    val myVotes = remember(message.pollVotes, myUid) {
+        message.pollVotes[myUid].orEmpty().toSet()
+    }
+    val question = message.pollQuestion.ifBlank { message.text.removePrefix("Polling:").trim() }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Poll,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = if (message.pollAllowMultiple) "Polling · Pilih lebih dari satu" else "Polling · Pilih satu",
+                style = MaterialTheme.typography.labelSmall,
+                color = metaColor
+            )
+        }
+
+        if (question.isNotBlank()) {
+            Text(
+                text = question,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = contentColor
+            )
+        }
+
+        message.pollOptions.forEachIndexed { idx, optionLabel ->
+            val voteCount = message.pollVotes.values.count { idx in it }
+            val fraction = if (totalVoters > 0) (voteCount.toFloat() / totalVoters.toFloat()).coerceIn(0f, 1f) else 0f
+            val animatedFraction by animateFloatAsState(
+                targetValue = fraction,
+                animationSpec = tween(durationMillis = 300),
+                label = "poll_bar_$idx"
+            )
+            val isSelected = idx in myVotes
+            val optionShape = RoundedCornerShape(12.dp)
+
+            Surface(
+                shape = optionShape,
+                color = contentColor.copy(alpha = 0.06f),
+                border = if (isSelected) {
+                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
+                } else null,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(optionShape)
+                    .then(
+                        if (onVote != null) Modifier.clickable { onVote(idx) }
+                        else Modifier
+                    )
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                        .heightIn(min = 38.dp)
+                ) {
+                    if (animatedFraction > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(animatedFraction)
+                                .background(
+                                    MaterialTheme.colorScheme.primary.copy(
+                                        alpha = if (isSelected) 0.24f else 0.14f
+                                    )
+                                )
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = "Dipilih",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Text(
+                            text = optionLabel,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = contentColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "$voteCount",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else metaColor
+                        )
+                    }
+                }
+            }
+        }
+
+        Text(
+            text = "$totalVoters suara",
+            style = MaterialTheme.typography.labelSmall,
+            color = metaColor
         )
     }
 }
@@ -4676,6 +5077,54 @@ private fun AiResponseCard(
                     }
                 }
 
+                if (message.aiSources.isNotEmpty()) {
+                    val parsedSources = remember(message.aiSources) {
+                        message.aiSources.mapNotNull { raw ->
+                            val sep = raw.indexOf('|')
+                            if (sep <= 0 || sep >= raw.lastIndex) return@mapNotNull null
+                            val domain = raw.substring(0, sep).trim()
+                            val url = raw.substring(sep + 1).trim()
+                            if (domain.isNotEmpty() && url.isNotEmpty()) domain to url else null
+                        }
+                    }
+                    if (parsedSources.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            parsedSources.forEach { (domain, url) ->
+                                AssistChip(
+                                    onClick = { onLinkClick(url) },
+                                    label = {
+                                        Text(
+                                            text = domain,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Link,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    },
+                                    colors = AssistChipDefaults.assistChipColors(
+                                        labelColor = palette.accent,
+                                        leadingIconContentColor = palette.accent
+                                    ),
+                                    modifier = Modifier.height(30.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Spacer(Modifier.height(8.dp))
 
                 Row(
@@ -4791,10 +5240,39 @@ private fun LinkifiedMessageText(
     } else {
         Color(0xFF2563EB)
     }
-    val annotated = remember(text, textColor, linkColor, mentionBlue, highlightQuery, highlightBg, highlightFg) {
+    var revealedSpoilers by remember(text) { mutableStateOf<Set<Int>>(emptySet()) }
+    val annotated = remember(text, textColor, linkColor, mentionBlue, highlightQuery, highlightBg, highlightFg, revealedSpoilers) {
         buildAnnotatedString {
             var i = 0
+            var spoilerIndex = 0
             while (i < text.length) {
+                if (i + 1 < text.length && text[i] == '|' && text[i + 1] == '|') {
+                    val end = text.indexOf("||", i + 2)
+                    if (end > i + 2) {
+                        val spoilerId = spoilerIndex++
+                        val inner = text.substring(i + 2, end)
+                        if (spoilerId in revealedSpoilers) {
+                            append(inner)
+                        } else {
+                            withLink(
+                                LinkAnnotation.Clickable(
+                                    tag = "SPOILER_$spoilerId",
+                                    styles = TextLinkStyles(
+                                        style = SpanStyle(
+                                            background = textColor.copy(alpha = 0.25f),
+                                            color = Color.Transparent
+                                        )
+                                    ),
+                                    linkInteractionListener = { revealedSpoilers = revealedSpoilers + spoilerId }
+                                )
+                            ) {
+                                append(inner)
+                            }
+                        }
+                        i = end + 2
+                        continue
+                    }
+                }
                 val urlMatch = URL_REGEX.matchAt(text, i)
                 if (urlMatch != null) {
                     val url = urlMatch.value
@@ -4834,7 +5312,7 @@ private fun LinkifiedMessageText(
             }
             val q = highlightQuery?.trim().orEmpty()
             if (q.isNotEmpty()) {
-                val lowerText = text.lowercase()
+                val lowerText = toAnnotatedString().text.lowercase()
                 val lowerQ = q.lowercase()
                 var start = 0
                 while (start < lowerText.length) {

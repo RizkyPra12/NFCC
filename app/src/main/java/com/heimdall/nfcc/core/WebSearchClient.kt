@@ -20,6 +20,9 @@ import java.util.Calendar
  * - Other commands (`/ringkas`, `/jelasin`, `/kode`): allowed only in private Heimdall AI chat.
  */
 object WebSearchClient {
+    data class WebSource(val title: String, val domain: String, val url: String)
+    data class SearchResult(val contextText: String, val sources: List<WebSource>)
+
     enum class CommandMode {
         NONE,
         SEARCH,
@@ -91,6 +94,7 @@ object WebSearchClient {
     }
     private val RSS_ITEM_REGEX = Regex("""<item>([\s\S]*?)</item>""", RegexOption.IGNORE_CASE)
     private val RSS_TITLE_REGEX = Regex("""<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?</title>""", RegexOption.IGNORE_CASE)
+    private val RSS_LINK_REGEX = Regex("""<link>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?</link>""", RegexOption.IGNORE_CASE)
     private val RSS_PUBDATE_REGEX = Regex("""<pubDate>([\s\S]*?)</pubDate>""", RegexOption.IGNORE_CASE)
     private val RSS_SOURCE_REGEX = Regex("""<source(?:\s+url="([^"]*)")?[^>]*>([\s\S]*?)</source>""", RegexOption.IGNORE_CASE)
     private val DDG_LINK_REGEX = Regex(
@@ -157,9 +161,14 @@ object WebSearchClient {
     suspend fun searchContext(
         rawQuery: String,
         credibleOnly: Boolean = false
-    ): String = coroutineScope {
+    ): String = searchWithSources(rawQuery, credibleOnly).contextText
+
+    suspend fun searchWithSources(
+        rawQuery: String,
+        credibleOnly: Boolean = false
+    ): SearchResult = coroutineScope {
         val query = cleanQuery(rawQuery)
-        if (query.isBlank()) return@coroutineScope ""
+        if (query.isBlank()) return@coroutineScope SearchResult("", emptyList())
 
         val ddgQuery = if (credibleOnly) {
             "$query (site:go.id OR site:gov OR site:kompas.com OR site:tempo.co OR site:antaranews.com OR site:reuters.com OR site:bbc.com OR site:cekfakta.com OR site:turnbackhoax.id)"
@@ -170,22 +179,30 @@ object WebSearchClient {
         val ddgDeferred = async(Dispatchers.IO) { fetchDuckDuckGo(ddgQuery, credibleOnly) }
         val wikiDeferred = async(Dispatchers.IO) { fetchWikipedia(query) }
 
-        val combined = buildList {
+        val entries = buildList {
             addAll(newsDeferred.await())
             addAll(ddgDeferred.await())
             addAll(wikiDeferred.await())
-        }.distinctBy { it.lowercase().take(48) }
+        }
 
+        val combined = entries.map { it.first }.distinctBy { it.lowercase().take(48) }
         val sb = StringBuilder()
         for (line in combined) {
             if (sb.length + line.length + 1 > MAX_CONTEXT_CHARS) break
             if (sb.isNotEmpty()) sb.append('\n')
             sb.append(line)
         }
-        sb.toString()
+
+        val sources = entries
+            .mapNotNull { it.second }
+            .filter { it.url.startsWith("https://", ignoreCase = true) && it.domain.isNotBlank() }
+            .distinctBy { it.url.lowercase() }
+            .take(4)
+
+        SearchResult(contextText = sb.toString(), sources = sources)
     }
 
-    private fun fetchGoogleNewsRss(query: String, credibleOnly: Boolean): List<String> {
+    private fun fetchGoogleNewsRss(query: String, credibleOnly: Boolean): List<Pair<String, WebSource?>> {
         val idNews = fetchGoogleNewsLocale(query, "id", "ID", "ID:id", credibleOnly)
         if (idNews.isNotEmpty()) return idNews
         return fetchGoogleNewsLocale(query, "en-US", "US", "US:en", credibleOnly)
@@ -197,7 +214,7 @@ object WebSearchClient {
         gl: String,
         ceid: String,
         credibleOnly: Boolean
-    ): List<String> = runCatching {
+    ): List<Pair<String, WebSource?>> = runCatching {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val url = "https://news.google.com/rss/search?q=$encoded&hl=$hl&gl=$gl&ceid=$ceid"
         val xml = httpGetBounded(url, MAX_HTML_BYTES) ?: return@runCatching emptyList()
@@ -208,6 +225,7 @@ object WebSearchClient {
                 val title = RSS_TITLE_REGEX.find(item)?.groupValues?.get(1)?.let(::stripHtml)?.take(140).orEmpty()
                 if (title.isBlank()) continue
                 val pubDate = RSS_PUBDATE_REGEX.find(item)?.groupValues?.get(1)?.let(::stripHtml)?.take(25).orEmpty()
+                val linkUrl = RSS_LINK_REGEX.find(item)?.groupValues?.get(1)?.let(::stripHtml).orEmpty()
                 val srcMatch = RSS_SOURCE_REGEX.find(item)
                 val srcUrl = srcMatch?.groupValues?.get(1).orEmpty()
                 val srcName = srcMatch?.groupValues?.get(2)?.let(::stripHtml).orEmpty()
@@ -215,12 +233,20 @@ object WebSearchClient {
                 if (credibleOnly && !isCredibleHost(domain)) continue
                 val tag = domain.ifBlank { srcName.ifBlank { "news" } }
                 val datePart = if (pubDate.isNotBlank()) " ($pubDate)" else ""
-                add("- [$tag]$datePart $title")
+                val resolvedUrl = decodeHref(linkUrl.ifBlank { srcUrl })
+                val source = if (resolvedUrl.startsWith("https://", ignoreCase = true)) {
+                    WebSource(
+                        title = title,
+                        domain = domain.ifBlank { extractHost(resolvedUrl) }.ifBlank { tag },
+                        url = resolvedUrl
+                    )
+                } else null
+                add("- [$tag]$datePart $title" to source)
             }
         }
     }.getOrDefault(emptyList())
 
-    private fun fetchDuckDuckGo(query: String, credibleOnly: Boolean): List<String> = runCatching {
+    private fun fetchDuckDuckGo(query: String, credibleOnly: Boolean): List<Pair<String, WebSource?>> = runCatching {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val html = httpGetBounded("https://html.duckduckgo.com/html/?q=$encoded", MAX_HTML_BYTES)
             ?: return@runCatching emptyList()
@@ -231,26 +257,30 @@ object WebSearchClient {
             titles.forEachIndexed { idx, match ->
                 if (size >= 4) return@forEachIndexed
                 val rawHref = match.groupValues[1]
-                val domain = extractHost(rawHref)
+                val resolvedUrl = decodeHref(rawHref)
+                val domain = extractHost(resolvedUrl)
                 if (credibleOnly && !isCredibleHost(domain)) return@forEachIndexed
                 val title = stripHtml(match.groupValues[2]).take(100)
                 val snippet = snippets.getOrNull(idx)?.groupValues?.get(1)
                     ?.let { stripHtml(it) }?.take(260).orEmpty()
                 if (title.isNotBlank()) {
                     val prefix = if (domain.isNotBlank()) "[$domain] " else ""
-                    add("- $prefix$title: $snippet".trimEnd(':', ' '))
+                    val source = if (resolvedUrl.startsWith("https://", ignoreCase = true) && domain.isNotBlank()) {
+                        WebSource(title = title, domain = domain, url = resolvedUrl)
+                    } else null
+                    add("- $prefix$title: $snippet".trimEnd(':', ' ') to source)
                 }
             }
         }
     }.getOrDefault(emptyList())
 
-    private fun fetchWikipedia(query: String): List<String> {
+    private fun fetchWikipedia(query: String): List<Pair<String, WebSource?>> {
         val idResults = fetchWikiLang("id", query)
         if (idResults.isNotEmpty()) return idResults
         return fetchWikiLang("en", query)
     }
 
-    private fun fetchWikiLang(lang: String, query: String): List<String> = runCatching {
+    private fun fetchWikiLang(lang: String, query: String): List<Pair<String, WebSource?>> = runCatching {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val url = "https://$lang.wikipedia.org/w/api.php?action=query&list=search&srsearch=$encoded&srlimit=2&format=json&utf8=1"
         val raw = httpGetBounded(url, 32 * 1024) ?: return@runCatching emptyList()
@@ -262,7 +292,9 @@ object WebSearchClient {
                 val title = obj.optString("title", "").trim()
                 val snippet = stripHtml(obj.optString("snippet", "")).take(260)
                 if (title.isNotBlank() && snippet.isNotBlank()) {
-                    add("- [wikipedia.$lang] $title: $snippet")
+                    val wikiUrl = "https://$lang.wikipedia.org/wiki/${URLEncoder.encode(title.replace(' ', '_'), "UTF-8")}"
+                    val source = WebSource(title = title, domain = "$lang.wikipedia.org", url = wikiUrl)
+                    add("- [wikipedia.$lang] $title: $snippet" to source)
                 }
             }
         }
@@ -282,11 +314,22 @@ object WebSearchClient {
         return String(bytes, Charsets.UTF_8)
     }
 
-    private fun extractHost(href: String): String = runCatching {
+    private fun decodeHref(href: String): String = runCatching {
         val decoded = if (href.contains("uddg=")) {
             val part = href.substringAfter("uddg=").substringBefore('&')
             java.net.URLDecoder.decode(part, "UTF-8")
-        } else href
+        } else {
+            href.trim()
+        }
+        when {
+            decoded.startsWith("https://", ignoreCase = true) -> decoded
+            decoded.startsWith("//") -> "https:$decoded"
+            else -> decoded
+        }
+    }.getOrDefault("")
+
+    private fun extractHost(href: String): String = runCatching {
+        val decoded = decodeHref(href)
         URL(decoded).host.removePrefix("www.")
     }.getOrDefault("")
 
