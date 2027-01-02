@@ -19,7 +19,7 @@ import com.heimdall.nfcc.ui.theme.NFCCTheme
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
 
-private const val PREVIEW_MARKDOWN = """
+private val PREVIEW_MARKDOWN = """
 # NFCC Multiplatform Preview
 
 Render bersama dari `:shared` (`commonMain`) menggunakan palet **Sage**.
@@ -30,12 +30,12 @@ Render bersama dari `:shared` (`commonMain`) menggunakan palet **Sage**.
 | Desktop (JVM) | Wave 0 | Compose Desktop |
 | Web (Wasm) | Wave 0 | Compose Wasm |
 
-Rumus Euler: $$e^{i\pi} + 1 = 0$$
+Rumus Euler: ${'$'}${'$'}e^{i\pi} + 1 = 0${'$'}${'$'}
 
 Pesan tersembunyi: ||Halo dari Heimdall NFCC Multiplatform!||
 
 ```kotlin
-fun greet(target: String) = "NFCC on $target"
+fun greet(target: String) = "NFCC on ${'$'}target"
 ```
 """
 
