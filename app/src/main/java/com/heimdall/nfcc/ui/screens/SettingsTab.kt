@@ -24,6 +24,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -66,6 +67,7 @@ import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Password
 import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Storage
@@ -485,6 +487,7 @@ fun SettingsTab(
     var showEditEmailDialog by remember { mutableStateOf(false) }
     var showResetPasswordDialog by remember { mutableStateOf(false) }
     var showRedeemCodeDialog by remember { mutableStateOf(false) }
+    var showPricelistSheet by remember { mutableStateOf(false) }
     var showClearCacheDialog by remember { mutableStateOf(false) }
     var showReportStatusSheet by remember { mutableStateOf(false) }
     var availableUpdate by remember { mutableStateOf<OtaUpdateInfo?>(null) }
@@ -805,6 +808,19 @@ fun SettingsTab(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(text = "Pakai kode tier")
+                        }
+
+                        OutlinedButton(
+                            onClick = { showPricelistSheet = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ReceiptLong,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(text = "Daftar harga")
                         }
 
                         val uriHandler = LocalUriHandler.current
@@ -1552,6 +1568,12 @@ fun SettingsTab(
                     Text("Kirim", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                 }
             }
+        )
+    }
+
+    if (showPricelistSheet) {
+        AiPricelistSheet(
+            onDismiss = { showPricelistSheet = false }
         )
     }
 
@@ -3459,6 +3481,307 @@ private fun parseInlineMarkdown(text: String) = buildAnnotatedString {
             else -> {
                 append(text[i])
                 i++
+            }
+        }
+    }
+}
+
+private enum class PricelistDuration(val label: String) {
+    ONE_MONTH("1 Bulan"),
+    THREE_MONTHS("3 Bulan"),
+    LIFETIME("Seumur Hidup")
+}
+
+private data class AiTierPriceEntry(
+    val name: String,
+    val modelSummary: String,
+    val priceOneMonth: String,
+    val unitsOneMonth: String,
+    val priceThreeMonths: String,
+    val unitsThreeMonths: String,
+    val priceLifetime: String,
+    val unitsLifetime: String
+)
+
+private val aiTierPrices = listOf(
+    AiTierPriceEntry(
+        name = "Gratis",
+        modelSummary = "Heimdall AI (Qwen 3.8 Flash)",
+        priceOneMonth = "Rp 0",
+        unitsOneMonth = "Gratis",
+        priceThreeMonths = "Rp 0",
+        unitsThreeMonths = "Gratis",
+        priceLifetime = "Rp 0",
+        unitsLifetime = "Gratis"
+    ),
+    AiTierPriceEntry(
+        name = "Tier 1",
+        modelSummary = "+ Pro (Gemini Helium)",
+        priceOneMonth = "Rp 20.000",
+        unitsOneMonth = "4 Unit",
+        priceThreeMonths = "Rp 55.000",
+        unitsThreeMonths = "11 Unit",
+        priceLifetime = "Rp 300.000",
+        unitsLifetime = "60 Unit"
+    ),
+    AiTierPriceEntry(
+        name = "Tier 2",
+        modelSummary = "+ Pro Plus (Qwen 4 Max)",
+        priceOneMonth = "Rp 45.000",
+        unitsOneMonth = "9 Unit",
+        priceThreeMonths = "Rp 125.000",
+        unitsThreeMonths = "25 Unit",
+        priceLifetime = "Rp 675.000",
+        unitsLifetime = "135 Unit"
+    ),
+    AiTierPriceEntry(
+        name = "Tier 3",
+        modelSummary = "+ Max (Gemini 4 Neon)",
+        priceOneMonth = "Rp 100.000",
+        unitsOneMonth = "20 Unit",
+        priceThreeMonths = "Rp 280.000",
+        unitsThreeMonths = "56 Unit",
+        priceLifetime = "Rp 1.500.000",
+        unitsLifetime = "300 Unit"
+    )
+)
+
+private val aiComparisonRows = listOf(
+    listOf("Model", "Flash", "+Pro", "+Pro+", "+Max"),
+    listOf("Kuota 5 Jam", "1x", "5x", "11.7x", "26.7x"),
+    listOf("Kuota 30 Hari", "1x", "3.7x", "8.3x", "18.3x"),
+    listOf("Max Output", "1.5K", "2K", "2.5K", "3K"),
+    listOf("Foto/Video", "Ya", "Ya", "Ya", "Ya"),
+    listOf("Web Search & /cek-fakta", "Ya", "Ya", "Ya", "Ya")
+)
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun AiPricelistSheet(
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val uriHandler = LocalUriHandler.current
+    val haptic = LocalHapticFeedback.current
+    var selectedDuration by remember { mutableStateOf(PricelistDuration.ONE_MONTH) }
+    val durations = PricelistDuration.entries
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Daftar Harga Tier AI",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "1 Unit Trakteer = Rp 5.000",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
+            ) {
+                durations.forEachIndexed { index, duration ->
+                    val selected = selectedDuration == duration
+                    val shapes = when (index) {
+                        0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                        durations.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                    }
+                    ToggleButton(
+                        checked = selected,
+                        onCheckedChange = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            selectedDuration = duration
+                        },
+                        shapes = shapes,
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                    ) {
+                        Text(
+                            text = duration.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Column(modifier = Modifier.fillMaxWidth()) {
+                aiTierPrices.forEachIndexed { index, tier ->
+                    val (price, units) = when (selectedDuration) {
+                        PricelistDuration.ONE_MONTH -> tier.priceOneMonth to tier.unitsOneMonth
+                        PricelistDuration.THREE_MONTHS -> tier.priceThreeMonths to tier.unitsThreeMonths
+                        PricelistDuration.LIFETIME -> tier.priceLifetime to tier.unitsLifetime
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = tier.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = tier.modelSummary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = price,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = units,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    if (index < aiTierPrices.lastIndex) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Perbandingan Tier",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val colWidths = listOf(164.dp, 68.dp, 68.dp, 72.dp, 68.dp)
+                    val tableWidth = colWidths.fold(0.dp) { acc, w -> acc + w }
+                    val headers = listOf("Fitur", "Gratis", "Tier 1", "Tier 2", "Tier 3")
+                    Column(
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            headers.forEachIndexed { colIndex, header ->
+                                Text(
+                                    text = header,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    textAlign = if (colIndex == 0) TextAlign.Start else TextAlign.Center,
+                                    modifier = Modifier.width(colWidths[colIndex])
+                                )
+                            }
+                        }
+                        HorizontalDivider(
+                            modifier = Modifier.width(tableWidth),
+                            color = MaterialTheme.colorScheme.outlineVariant
+                        )
+                        aiComparisonRows.forEachIndexed { rowIndex, row ->
+                            Row(
+                                modifier = Modifier.padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                row.forEachIndexed { colIndex, cell ->
+                                    Text(
+                                        text = cell,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (colIndex == 0) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        fontWeight = if (colIndex == 0) FontWeight.Medium else FontWeight.Normal,
+                                        textAlign = if (colIndex == 0) TextAlign.Start else TextAlign.Center,
+                                        modifier = Modifier.width(colWidths[colIndex])
+                                    )
+                                }
+                            }
+                            if (rowIndex < aiComparisonRows.lastIndex) {
+                                HorizontalDivider(
+                                    modifier = Modifier.width(tableWidth),
+                                    color = MaterialTheme.colorScheme.outlineVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Donasi sesuai jumlah unit di Trakteer, lalu DM @heimdall buat dapetin kode.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                FilledTonalButton(
+                    onClick = {
+                        AppLogger.action("Profile", "open_trakteer_pricelist")
+                        runCatching { uriHandler.openUri("https://trakteer.id/empat7") }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = Color(0xFFBE1E2D),
+                        contentColor = Color.White
+                    )
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_trakteer),
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(text = "Trakteer")
+                }
             }
         }
     }
