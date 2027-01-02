@@ -34,7 +34,19 @@
     "aiUsage": {
       "$uid": {
         ".read": "auth != null && (auth.uid === $uid || root.child('admins').child(auth.uid).val() === true)",
-        ".write": "auth != null && auth.uid === $uid"
+        ".write": "auth != null && auth.uid === $uid",
+        "usd5hMicro": {
+          ".validate": "newData.isNumber() && newData.val() >= 0"
+        },
+        "usd30dMicro": {
+          ".validate": "newData.isNumber() && newData.val() >= 0"
+        },
+        "window5hStartMs": {
+          ".validate": "newData.isNumber() && newData.val() >= 0"
+        },
+        "window30dStartMs": {
+          ".validate": "newData.isNumber() && newData.val() >= 0"
+        }
       }
     },
 
@@ -87,7 +99,7 @@
         ".read": "auth != null && auth.uid === $uid",
         ".write": "auth != null && auth.uid === $uid",
         "$chatId": {
-          ".write": "auth != null && (auth.uid === $uid || (root.child('userSanctions').child(auth.uid).child('isActive').val() !== true && ($chatId === auth.uid || root.child('groupChats').child($chatId).child('members').child(auth.uid).val() === true || root.child('groupChats').child($chatId).child('creatorUid').val() === auth.uid)))"
+          ".write": "auth != null && (auth.uid === $uid || (root.child('userSanctions').child(auth.uid).child('isActive').val() !== true && ($chatId === auth.uid || $chatId.beginsWith(auth.uid + '_') || $chatId.endsWith('_' + auth.uid) || root.child('groupChats').child($chatId.replace('group_', '')).child('members').child(auth.uid).val() === true || root.child('groupChats').child($chatId.replace('group_', '')).child('creatorUid').val() === auth.uid)))"
         }
       }
     },
