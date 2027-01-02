@@ -1399,8 +1399,8 @@ fun ChatThreadScreen(
         val repliedAiModel = reply?.let { r -> AiModel.entries.firstOrNull { it.botUid == r.senderId } }
         val isDirectAi = chat.recipientUid == "bot_heimdall"
         if (explicitModel != null || repliedAiModel != null || isDirectAi) {
-            val targetModel = explicitModel ?: repliedAiModel ?: selectedAiModel ?: AiModel.STANDARD
-            val autoSelect = (explicitModel == null && repliedAiModel == null && selectedAiModel == null)
+            val targetModel = explicitModel ?: if (isDirectAi) (selectedAiModel ?: AiModel.STANDARD) else (repliedAiModel ?: AiModel.STANDARD)
+            val autoSelect = if (isDirectAi) (explicitModel == null && selectedAiModel == null) else (explicitModel == null && repliedAiModel == null)
             val repliedContext = reply?.takeIf { it.text.isNotBlank() }?.let {
                 "Membalas ${resolveUserName(it.senderId, it.senderUsername.ifBlank { displayTitle })}: ${it.text.take(600)}"
             }
